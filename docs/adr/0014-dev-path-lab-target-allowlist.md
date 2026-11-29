@@ -1,6 +1,8 @@
 # ADR-0014: lab app target for the development path (amends ADR-0013 Q2)
 Status: accepted (owner decisions for Step 1b, Phase A). A development spike only.
 
+**Amended by [ADR-0016](0016-dev-path-sql-error-check.md):** `devpath.step1b` may also send two fixed GETs to the lab app and search the response bodies. Statements below that only a `HEAD /` is sent, or that no body is read, describe the header check alone.
+
 Label, unchanged: **STEP 1 DEVELOPMENT PATH: no gateway, no worker, not the security boundary**.
 
 ## Context
