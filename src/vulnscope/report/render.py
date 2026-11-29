@@ -15,7 +15,9 @@ import unicodedata
 from collections.abc import Iterable, Sequence
 
 from vulnscope.models.schemas.finding import EvidenceView, FindingView
+from vulnscope.policy.types import RuleId
 from vulnscope.report.model import ReportModel, TargetKind
+from vulnscope.validate.sql_error import INDICATOR_EXCERPT, SQL_REASONS
 from vulnscope.validate.types import HEADER_NAMES, HeaderName
 
 LABEL = "STEP 1 DEVELOPMENT PATH: no gateway, no worker, not the security boundary"
@@ -107,8 +109,9 @@ LIMITS: tuple[str, ...] = (
     "BL-S1-F9: record the abort when Step 2 lands).",
     "The report-level check compares ledger entries and result rows in both directions for this "
     "engagement. Compared with the ledger: evidence content hash, ids, policy version, adapter "
-    "and finding status. Compared with fixed constants in this code, because the ledger does not "
-    "record them: evidence kind, expected and observed text, and finding title. Other fields (for "
+    "and finding status. Compared with fixed constants in this code, selected per check by the "
+    "adapter name in the ledger, because the ledger does not record them: evidence kind, "
+    "expected and observed text, finding title and CWE. Other fields (for "
     "example severity, CVSS, priority, asset id, taxonomy, identity label and timestamps) are "
     "not compared. An unverified, short or over-bound ledger read is reported as incomplete.",
     "Structural log scrubbing (SEC-6) is absent.",
@@ -119,16 +122,20 @@ LIMITS: tuple[str, ...] = (
 _LAB_REPLACED: dict[str, str] = {
     LIMITS[1]: (
         "It checks five response headers with one HEAD request to the lab app on "
-        "127.0.0.1:3000. It is meant only for a deliberately vulnerable lab app that the "
-        "operator runs locally."
+        "127.0.0.1:3000. The SQL error check, when it runs, adds up to two fixed GET requests "
+        "to the same address: a control (/rest/products/search?q=vsctl7f3a) and, only after a "
+        "clean control, a probe (/rest/products/search?q=') with one raw single quote; no "
+        "other quote spelling is accepted by the sender. Together they are the two fixed GET "
+        "requests this code can send. It is meant only for a deliberately vulnerable lab app "
+        "that the operator runs locally."
     ),
     LIMITS[4]: (
         "Revoke is tested only in integration; neither command demonstrates it, and its "
         "latency was not measured."
     ),
     LIMITS[7]: (
-        "DNS, TLS, redirect following and real targets are not exercised. The only request "
-        "is the header presence check."
+        "DNS, TLS, redirect following and real targets are not exercised. The only requests "
+        "are the header presence check and the two GETs of the SQL error check."
     ),
 }
 _LAB_ADDED: tuple[str, ...] = (
@@ -137,9 +144,27 @@ _LAB_ADDED: tuple[str, ...] = (
     "server. The operator attests it.",
     "Container and network settings used for the lab are lab hygiene, not the worker "
     "boundary: lab isolation not verified.",
-    "Only the presence of the five header names is checked, as one boolean each. Cookies, "
-    "server banners, paths other than /, GET requests and response bodies are not examined.",
+    "The header check looks only at the presence of the five header names, as one boolean "
+    "each. Cookies and server banners are not examined. Apart from HEAD /, no path or "
+    "request other than the two fixed GETs of the SQL error check is sent.",
     "SEC-6 and GR-SEC-9 remain open while a lab app's responses are read.",
+    "The SQL error check is part of a development spike, not the security boundary. It "
+    "reports an indicator only if the control returned 2xx without one fixed database error "
+    "signature and the probe returned 5xx with it. Exploitation was not tested, no data "
+    "access is shown, and other causes of such an error are not ruled out. A result of not "
+    "indicated does not show safety: one parameter, one input and one signature are tried.",
+    "Each GET body (at most 64 KiB, with 16 KiB of headers and 5 s per request) is held in "
+    "memory only and then dropped. Only the status and whether the signature was present are "
+    "used: no body, body hash, excerpt, error text or length is stored. The memory is not "
+    "securely erased, and the control response may carry application data while it is held. "
+    "A content-encoded, over-cap, cut-short or close-delimited body gives no result.",
+    "The route, the effect of the quote and the signature come from memory and are "
+    "unverified against a real application. That these GETs change no state is an "
+    "expectation, not something this check proves.",
+    "For an SQL finding the report also requires, in the ledger, an allow decision for the "
+    "fixed probe URL and an earlier one of the same run for the fixed control URL. The "
+    "ledger does not record what either request was answered with; the verdict is covered "
+    "only through the hash of the constant evidence excerpt.",
 )
 LAB_APP_LIMITS: tuple[str, ...] = (
     tuple(_LAB_REPLACED.get(item, item) for item in LIMITS) + _LAB_ADDED
@@ -162,6 +187,68 @@ _REPRODUCE: dict[TargetKind, tuple[str, str]] = {
         "run devpath.step1b again with the same app listening.",
     ),
 }
+
+
+# ADR-0016. Constants of this module, never target data.
+_SQL_ADAPTER = "devpath.sql_error"
+# Everything a run can report besides an indicator. The codes of the development sender and
+# runner are repeated here because nothing under src/ may import them; a test keeps them equal.
+_SQL_NOT_INDICATED: frozenset[str] = frozenset(
+    (
+        "not_run",
+        "timeout",
+        "connection_error",
+        "protocol_error",
+        "headers_too_large",
+        "body_too_large",
+        "body_length_unknown",
+        "content_encoded",
+        "revoked_before_send",
+        "window_closed_before_send",
+        "recheck_failed",
+        "revoked_in_flight",
+        "revoked_before_write",
+        "window_closed_before_write",
+        *SQL_REASONS,
+        *(rule.value for rule in RuleId if rule is not RuleId.ALLOW),
+    )
+)
+_SQL_LINE = "SQL error check: "
+_SQL_INDICATED = (
+    "error-based SQL injection indicator (CWE-89). Exploitation was not tested, and the "
+    "check cannot identify Juice Shop."
+)
+_SQL_UNVERIFIED = "the result could not be verified against its evidence; nothing is claimed."
+_SQL_NO_RESULT = "no result recorded for this report."
+_SQL_SEEN = (
+    "Seen: the control request succeeded without a database error signature, and the "
+    "request with one quote got a server error carrying it. Exploitation was not tested, so "
+    "no data access or impact is shown. The check cannot identify Juice Shop: whatever "
+    "listened on 127.0.0.1:3000 answered."
+)
+_SQL_REMEDIATION = (
+    "Use a parameterised query: keep the SQL text constant and pass user input only as bound "
+    "parameters, never by building SQL text from it. Also return a generic error to clients "
+    "instead of database error details; hiding the error alone does not fix the query."
+)
+_SQL_REPRODUCE = (
+    "How to reproduce: GET /rest/products/search?q=' was sent to the lab app on "
+    "127.0.0.1:3000, after the control GET /rest/products/search?q=vsctl7f3a; run "
+    "devpath.step1b again with the same app listening."
+)
+_SQL_SNIPPET = (
+    'pattern = f"%{term}%"  # the value, never part of the SQL text\n'
+    "cursor.execute(\n"
+    '    "SELECT id, name FROM products WHERE name LIKE ? OR description LIKE ?",\n'
+    "    (pattern, pattern),\n"
+    ")"
+)
+_SQL_SNIPPET_CAUTION = (
+    "This is a static, generic starting point in Python DB-API style with sqlite3 "
+    "placeholders. It is not generated from the target and is not the target's code, and "
+    "the table and column names are made up. Adapt it to your database library and test it. "
+    "The characters % and _ in the term still act as wildcards."
+)
 
 
 class _Markup(str):
@@ -255,8 +342,32 @@ def _verified_absent(model: ReportModel, finding: FindingView) -> tuple[HeaderNa
     return parsed.pop() if len(parsed) == 1 else None
 
 
+def _verified_sql(model: ReportModel, finding: FindingView) -> bool:
+    """Fail closed, as ``_verified_absent``: the whole report check is ok, every listed
+    evidence row is present and agrees, and each excerpt is the one constant."""
+    if model.integrity.status != "ok" or finding.source_adapter.name != _SQL_ADAPTER:
+        return False
+    linked = [item for item in model.evidence if item.finding_id == finding.id]
+    if not linked or sorted(item.id for item in linked) != sorted(finding.evidence_ids):
+        return False
+    return all(
+        _agrees(model, item)
+        and item.adapter == finding.source_adapter
+        and item.redacted_excerpt == INDICATOR_EXCERPT
+        for item in linked
+    )
+
+
+def _sql_remediation(model: ReportModel, finding: FindingView) -> list[_Markup]:
+    if model.target_kind != "lab_app" or not _verified_sql(model, finding):
+        return [_el("p", _NOT_VERIFIED)]
+    return [_el("p", text) for text in (_SQL_SEEN, _SQL_REMEDIATION, _SQL_REPRODUCE)]
+
+
 def _remediation_block(model: ReportModel, finding: FindingView) -> list[_Markup]:
     parts = [_el("p", _el("strong", "Remediation"))]
+    if finding.source_adapter.name == _SQL_ADAPTER:
+        return parts + _sql_remediation(model, finding)
     absent = _verified_absent(model, finding)
     if absent is None:
         return [*parts, _el("p", _NOT_VERIFIED)]
@@ -273,10 +384,16 @@ def _remediation_block(model: ReportModel, finding: FindingView) -> list[_Markup
     return parts
 
 
-def _snippets_section() -> list[_Markup]:
+def _snippets_section(target_kind: TargetKind) -> list[_Markup]:
     parts = [_el("h3", "Fix snippets"), _el("p", _SNIPPET_CAUTION)]
     for name in HEADER_NAMES:
         parts += [_el("p", _el("strong", name)), _el("pre", _SNIPPETS[name])]
+    if target_kind == "lab_app":  # only this target kind has the SQL error check
+        parts += [
+            _el("h3", "Fix snippet for the SQL error check: parameterised query"),
+            _el("p", _SQL_SNIPPET_CAUTION),
+            _el("pre", _SQL_SNIPPET),
+        ]
     parts.append(_el("p", "Retest: ", _NOT_IMPLEMENTED))
     return parts
 
@@ -454,16 +571,39 @@ def _ledger_section(model: ReportModel) -> list[_Markup]:
     ]
 
 
+def _sql_summary(model: ReportModel) -> str:
+    result = model.sql_result
+    if result is None:
+        return _SQL_NO_RESULT
+    if result == "indicator":
+        verified = any(_verified_sql(model, finding) for finding in model.findings)
+        return _SQL_INDICATED if verified else _SQL_UNVERIFIED
+    return f"not indicated (reason: {result}). This does not show that the application is safe."
+
+
+def _outcome_lines(model: ReportModel) -> list[_Markup]:
+    if model.target_kind != "lab_app":
+        return [_el("p", "Outcome: ", model.outcome)]
+    return [
+        _el("p", "Header check outcome: ", model.outcome),
+        _el("p", _SQL_LINE, _sql_summary(model)),
+    ]
+
+
 def render_report(model: ReportModel) -> str:
     if model.label != LABEL:
         raise ValueError("report model does not carry the Step 1 label")
     if model.target_kind not in _LIMITS_BY_KIND:
         raise ValueError("report model has an unknown target kind")
+    if model.sql_result is not None:
+        known = model.sql_result == "indicator" or model.sql_result in _SQL_NOT_INDICATED
+        if not known or model.target_kind != "lab_app":
+            raise ValueError("report model has an unknown SQL check result")
     sections: list[tuple[str, list[_Markup]]] = [
         (
             "1 Summary and top fixes",
             [
-                _el("p", "Outcome: ", model.outcome),
+                *_outcome_lines(model),
                 _integrity_line(model),
                 _el("p", "Findings listed: ", len(model.findings)),
                 _el("p", "Top fixes: ", _NOT_IMPLEMENTED),
@@ -485,7 +625,7 @@ def render_report(model: ReportModel) -> str:
             "5 Attack paths and the recommended fix set (method stated)",
             [_el("p", _NOT_IMPLEMENTED, " No paths, fix set or method.")],
         ),
-        ("6 Fix snippets and retest results", _snippets_section()),
+        ("6 Fix snippets and retest results", _snippets_section(model.target_kind)),
         ("7 Ledger verification result, checkpoint status and limitations", _ledger_section(model)),
     ]
     head = _el(

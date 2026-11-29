@@ -21,3 +21,16 @@ class LabTarget:
 
 
 JUICE_SHOP: Final = LabTarget()
+
+
+class RequestShape:
+    """ADR-0016: which fixed request to send. A sealed marker with no state: the sender
+    compares it by identity and takes the method and path from its own constants, never
+    from the object. Only the three objects below are accepted."""
+
+    __slots__ = ()
+
+
+HEAD_ROOT: Final = RequestShape()  # HEAD / (both targets)
+SQL_CONTROL: Final = RequestShape()  # the harmless control GET (JUICE_SHOP only)
+SQL_PROBE: Final = RequestShape()  # the one-quote probe GET (JUICE_SHOP only)
