@@ -1,7 +1,9 @@
 """STEP 1 DEVELOPMENT PATH: no gateway, no worker, not the security boundary.
 
-One header check against our own stub (ADR-0013) or the sealed lab app target
-(ADR-0014). Both targets take exactly the same path.
+The header check runs against our own stub (ADR-0013) or the sealed lab app target
+(ADR-0014); both targets take exactly the same path. The SQL error check (ADR-0016) runs
+against the lab app target only: a control request, then a probe only if the control was
+clean, each with its own decision, re-check and watcher.
 
 Rule 4: the engagement is re-read immediately before the decision, and its status and
 window again immediately before the socket (``guarded_head``); a
@@ -20,12 +22,13 @@ import asyncio
 import hashlib
 import uuid
 from collections.abc import Awaitable, Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from devpath import LABEL
+from devpath.checks import HEADER_CHECK, SQL_CHECK, Check, check_for
 from devpath.engagement import (
     EXECUTION_PATH,
     build_view,
@@ -34,13 +37,13 @@ from devpath.engagement import (
     load_engagement,
 )
 from devpath.stub import RunningStub
-from devpath.targets import LabTarget
+from devpath.targets import HEAD_ROOT, SQL_CONTROL, SQL_PROBE, LabTarget, RequestShape
 from devpath.transport import (
-    ADAPTER_PREFIX,
     RECHECK_CODES,
     SendFailed,
     SendRefused,
     TransportDeps,
+    guarded_get,
     guarded_head,
 )
 from vulnscope.config import Settings
@@ -63,7 +66,8 @@ from vulnscope.models.schemas.finding import (
 )
 from vulnscope.models.schemas.ledger import VerifyResponse
 from vulnscope.policy.clock import SystemClock
-from vulnscope.policy.ratelimit import InMemoryRateLimitStore
+from vulnscope.policy.ratelimit import InMemoryRateLimitStore, RateLimitStore
+from vulnscope.policy.target import canonical_target
 from vulnscope.policy.types import EngagementPolicyView, PolicyDecision, RuleId
 from vulnscope.report.model import (
     DecisionFact,
@@ -74,19 +78,13 @@ from vulnscope.report.model import (
     ReportOutcome,
     TargetKind,
 )
+from vulnscope.validate import sql_error
 from vulnscope.validate.evidence import build_evidence
 from vulnscope.validate.security_headers import evaluate
-from vulnscope.validate.types import CheckResult, HeaderResponse
+from vulnscope.validate.types import HeaderResponse, RedactedEvidence, SearchResponse
 
 WATCH_INTERVAL_S = 0.25
 MAX_LEDGER_ENTRIES = 1000  # report read bound; more means "check incomplete"
-ADAPTER_NAME = "devpath.security_headers"
-ADAPTER_VERSION = "1"
-TITLE = "Security response headers missing"
-TAXONOMY = ("security-headers",)
-EVIDENCE_KIND = "http.response_header_presence"
-EXPECTED = "all five allowlisted response headers present"
-OBSERVED = "one or more allowlisted response headers absent"
 
 
 @dataclass(frozen=True)
@@ -95,6 +93,9 @@ class RunOutcome:
     decision_seqs: tuple[int, ...]
     finding_id: str | None
     detail: str | None = None  # closed vocabulary: a rule id or a fixed reason code
+
+
+Sent = tuple[PolicyDecision, HeaderResponse | SearchResponse | None]
 
 
 async def _watch(sending: asyncio.Event, still_permitted: Callable[[], Awaitable[bool]]) -> None:
@@ -111,13 +112,27 @@ async def _send_watched(
     deps: TransportDeps,
     run_id: str,
     still_permitted: Callable[[], Awaitable[bool]],
-) -> tuple[PolicyDecision, HeaderResponse | None] | None:
+    shape: RequestShape = HEAD_ROOT,
+) -> Sent | None:
     """``None``: permission was withdrawn in flight and the send was cancelled. A failing
     permission poll also cancels the send, and raises (fail closed)."""
     sending = asyncio.Event()  # set by the sender after the recorded, pinned ALLOW
-    send = asyncio.create_task(
-        guarded_head(stub=stub, fresh_view=fresh_view, deps=deps, run_id=run_id, sending=sending)
-    )
+
+    async def guarded() -> Sent:
+        if shape is HEAD_ROOT:
+            return await guarded_head(
+                stub=stub, fresh_view=fresh_view, deps=deps, run_id=run_id, sending=sending
+            )
+        return await guarded_get(
+            target=stub,  # type: ignore[arg-type]  # the sender refuses all but the lab app
+            shape=shape,
+            fresh_view=fresh_view,
+            deps=deps,
+            run_id=run_id,
+            sending=sending,
+        )
+
+    send = asyncio.create_task(guarded())
     watch = asyncio.create_task(_watch(sending, still_permitted))
     try:
         await asyncio.wait({send, watch}, return_when=asyncio.FIRST_COMPLETED)
@@ -141,8 +156,7 @@ async def _chain(backend: PostgresChainBackend, engagement_id: str) -> list[Ledg
     return [entry async for entry in backend.read(f"engagement:{engagement_id}")]
 
 
-def _decision_seqs(entries: list[LedgerEntry], run_id: str) -> tuple[int, ...]:
-    wanted = ADAPTER_PREFIX + run_id
+def _decision_seqs(entries: list[LedgerEntry], wanted: str) -> tuple[int, ...]:
     found = []
     for entry in entries:
         action = entry.payload.get("action")
@@ -152,6 +166,98 @@ def _decision_seqs(entries: list[LedgerEntry], run_id: str) -> tuple[int, ...]:
     return tuple(found)
 
 
+class _Run:
+    """One check run: its ledger backend, run id and the guarded way to send one request."""
+
+    def __init__(
+        self,
+        settings: Settings,
+        engine: AsyncEngine,
+        engagement_id: str,
+        org_id: str,
+        stub: RunningStub | LabTarget,
+        check: Check,
+        rate_limit_store: RateLimitStore | None,
+    ) -> None:
+        check_config(settings, engine)
+        self.settings = settings
+        self.engine = engine
+        self.engagement_id = engagement_id
+        self.org_id = org_id
+        self.stub = stub
+        self.check = check
+        self.backend = PostgresChainBackend(engine)
+        self.run_id = uuid7()
+        self.deps = TransportDeps(
+            clock=SystemClock(),
+            rate_limit_store=(
+                InMemoryRateLimitStore() if rate_limit_store is None else rate_limit_store
+            ),
+            chain_backend=self.backend,
+            lab_enabled=settings.enable_lab,
+            lab_cidr=settings.lab_cidr,
+        )
+
+    async def fresh_view(self) -> EngagementPolicyView:
+        async with AsyncSession(self.engine) as session:
+            row = await load_engagement(session, self.engagement_id, self.org_id)
+            return build_view(row, self.settings)
+
+    async def still_permitted(self) -> bool:
+        return await _still_permitted(self.engine, self.engagement_id, self.org_id)
+
+    async def attempt(
+        self, shape: RequestShape, prior: tuple[int, ...]
+    ) -> RunOutcome | tuple[PolicyDecision, HeaderResponse | SearchResponse]:
+        """One request. A ``RunOutcome`` ends the run. ``prior`` holds the decisions the
+        run has already recorded."""
+        try:
+            sent = await _send_watched(
+                stub=self.stub,
+                fresh_view=self.fresh_view,
+                deps=self.deps,
+                run_id=self.run_id,
+                still_permitted=self.still_permitted,
+                shape=shape,
+            )
+        except SendFailed as failure:
+            seq = failure.decision.ledger_seq
+            assert seq is not None  # the sender refuses an unrecorded decision
+            return RunOutcome("inconclusive", (*prior, seq), None, failure.code)
+        except SendRefused as refusal:
+            if refusal.code not in RECHECK_CODES:
+                raise
+            assert refusal.decision is not None and refusal.decision.ledger_seq is not None
+            withdrawn: ReportOutcome = (
+                "revoked" if refusal.code == "revoked_before_send" else "denied"
+            )
+            seqs = (*prior, refusal.decision.ledger_seq)
+            return RunOutcome(withdrawn, seqs, None, refusal.code)
+        if sent is None:
+            entries = await _chain(self.backend, self.engagement_id)
+            recorded = _decision_seqs(entries, self.check.adapter_prefix + self.run_id)
+            return RunOutcome("revoked", recorded, None, "revoked_in_flight")
+        decision, response = sent
+        if decision.ledger_seq is None:
+            raise RuntimeError("unrecorded policy decision")
+        if response is None:
+            outcome: ReportOutcome = "revoked" if decision.rule_id is RuleId.REVOKED else "denied"
+            seqs = (*prior, decision.ledger_seq)
+            return RunOutcome(outcome, seqs, None, decision.rule_id.value)
+        return decision, response
+
+    async def record(self, decision: PolicyDecision, evidence: RedactedEvidence) -> RunOutcome:
+        return await _record_issue(
+            engine=self.engine,
+            backend=self.backend,
+            engagement_id=self.engagement_id,
+            org_id=self.org_id,
+            decision=decision,
+            evidence=evidence,
+            check=self.check,
+        )
+
+
 async def run_check(
     *,
     settings: Settings,
@@ -159,62 +265,53 @@ async def run_check(
     engagement_id: str,
     org_id: str,
     stub: RunningStub | LabTarget,
+    rate_limit_store: RateLimitStore | None = None,
 ) -> RunOutcome:
-    check_config(settings, engine)
-    backend = PostgresChainBackend(engine)
-    clock = SystemClock()
-    run_id = uuid7()
-    deps = TransportDeps(
-        clock=clock,
-        rate_limit_store=InMemoryRateLimitStore(),
-        chain_backend=backend,
-        lab_enabled=settings.enable_lab,
-        lab_cidr=settings.lab_cidr,
-    )
-
-    async def fresh_view() -> EngagementPolicyView:
-        async with AsyncSession(engine) as session:
-            return build_view(await load_engagement(session, engagement_id, org_id), settings)
-
-    try:
-        sent = await _send_watched(
-            stub=stub,
-            fresh_view=fresh_view,
-            deps=deps,
-            run_id=run_id,
-            still_permitted=lambda: _still_permitted(engine, engagement_id, org_id),
-        )
-    except SendFailed as failure:
-        seq = failure.decision.ledger_seq
-        assert seq is not None  # the sender refuses an unrecorded decision
-        return RunOutcome("inconclusive", (seq,), None, failure.code)
-    except SendRefused as refusal:
-        if refusal.code not in RECHECK_CODES:
-            raise
-        assert refusal.decision is not None and refusal.decision.ledger_seq is not None
-        withdrawn: ReportOutcome = "revoked" if refusal.code == "revoked_before_send" else "denied"
-        return RunOutcome(withdrawn, (refusal.decision.ledger_seq,), None, refusal.code)
-    if sent is None:
-        seqs = _decision_seqs(await _chain(backend, engagement_id), run_id)
-        return RunOutcome("revoked", seqs, None, "revoked_in_flight")
+    """The header presence check: one ``HEAD /``."""
+    run = _Run(settings, engine, engagement_id, org_id, stub, HEADER_CHECK, rate_limit_store)
+    sent = await run.attempt(HEAD_ROOT, ())
+    if isinstance(sent, RunOutcome):
+        return sent
     decision, response = sent
-    if decision.ledger_seq is None:
-        raise RuntimeError("unrecorded policy decision")
-    seqs = (decision.ledger_seq,)
-    if response is None:
-        outcome: ReportOutcome = "revoked" if decision.rule_id is RuleId.REVOKED else "denied"
-        return RunOutcome(outcome, seqs, None, decision.rule_id.value)
+    assert isinstance(response, HeaderResponse) and decision.ledger_seq is not None
     result = evaluate(response)
     if result.outcome != "issue":
+        return RunOutcome(result.outcome, (decision.ledger_seq,), None, result.reason)
+    return await run.record(decision, build_evidence(result))
+
+
+async def run_sql_check(
+    *,
+    settings: Settings,
+    engine: AsyncEngine,
+    engagement_id: str,
+    org_id: str,
+    stub: LabTarget,
+    rate_limit_store: RateLimitStore | None = None,
+) -> RunOutcome:
+    """ADR-0016: the control GET, then the probe GET only after a clean control. The
+    sender refuses any target but ``JUICE_SHOP``. ``detail`` is None only for ``issue``."""
+    run = _Run(settings, engine, engagement_id, org_id, stub, SQL_CHECK, rate_limit_store)
+    first = await run.attempt(SQL_CONTROL, ())
+    if isinstance(first, RunOutcome):
+        return first
+    control_decision, control = first
+    assert isinstance(control, SearchResponse) and control_decision.ledger_seq is not None
+    seqs: tuple[int, ...] = (control_decision.ledger_seq,)
+    stopped = sql_error.control_stop(control)
+    if stopped is not None:
+        return RunOutcome(stopped.outcome, seqs, None, stopped.reason)
+    second = await run.attempt(SQL_PROBE, seqs)
+    if isinstance(second, RunOutcome):
+        return second
+    decision, probe = second
+    assert isinstance(probe, SearchResponse) and decision.ledger_seq is not None
+    seqs = (*seqs, decision.ledger_seq)
+    result = sql_error.evaluate(control, probe)
+    if result.outcome != "issue":
         return RunOutcome(result.outcome, seqs, None, result.reason)
-    return await _record_issue(
-        engine=engine,
-        backend=backend,
-        engagement_id=engagement_id,
-        org_id=org_id,
-        decision=decision,
-        result=result,
-    )
+    written = await run.record(decision, sql_error.build_evidence(result))
+    return replace(written, decision_seqs=seqs)
 
 
 async def _record_issue(
@@ -224,15 +321,16 @@ async def _record_issue(
     engagement_id: str,
     org_id: str,
     decision: PolicyDecision,
-    result: CheckResult,
+    evidence: RedactedEvidence,
+    check: Check,
 ) -> RunOutcome:
     assert decision.ledger_seq is not None
     seqs = (decision.ledger_seq,)
     chain_id = f"engagement:{engagement_id}"
-    adapter = SourceAdapter(name=ADAPTER_NAME, version=ADAPTER_VERSION)
-    evidence = build_evidence(result)
+    adapter = SourceAdapter(name=check.adapter_name, version=check.adapter_version)
     finding_id, evidence_id = uuid7(), uuid7()
-    origin = decision.action.target
+    parsed = canonical_target(decision.action.target)  # one asset per origin, not per path
+    origin = f"{parsed.scheme}://{parsed.host}:{parsed.port}/"
     asset_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"{engagement_id}|{origin}"))
 
     async with AsyncSession(engine) as session, session.begin():
@@ -250,8 +348,9 @@ async def _record_issue(
             org_id=org_id,
             engagement_id=engagement_id,
             asset_id=asset_id,
-            title=TITLE,
-            taxonomy=list(TAXONOMY),
+            title=check.title,
+            cwe=check.cwe,
+            taxonomy=list(check.taxonomy),
             status="candidate",
             severity=None,
             evidence_ids=[],
@@ -283,18 +382,18 @@ async def _record_issue(
                 "evidence_id": evidence_id,
                 "content_sha256": evidence.content_sha256,
                 "policy_version": decision.policy_version,
-                "adapter": {"name": ADAPTER_NAME, "version": ADAPTER_VERSION},
+                "adapter": {"name": check.adapter_name, "version": check.adapter_version},
                 "decision_seq": decision.ledger_seq,
             },
         )
         evidence_view = EvidenceView(
             id=evidence_id,
             finding_id=finding_id,
-            kind=EVIDENCE_KIND,
+            kind=check.evidence_kind,
             redacted_excerpt=evidence.excerpt,
             content_sha256=evidence.content_sha256,
-            expected=EXPECTED,
-            observed=OBSERVED,
+            expected=check.expected,
+            observed=check.observed,
             policy_version=decision.policy_version,
             adapter=adapter,
             ledger_chain=chain_id,
@@ -326,20 +425,58 @@ async def _record_issue(
     return RunOutcome("issue", seqs, finding_id)
 
 
+def _sha256(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
+
+
+def _decision_agrees(check: Check, linked: LedgerEntry | None, entries: list[LedgerEntry]) -> bool:
+    """The linked entry is an allow decision of THIS check. Where the check has fixed URLs,
+    it is for that URL, and an earlier allow of the same run covers the control URL."""
+    if linked is None or linked.kind != "policy.decision":
+        return False
+    action = linked.payload.get("action")
+    if linked.payload.get("allowed") is not True or not isinstance(action, Mapping):
+        return False
+    label = action.get("adapter")
+    if not isinstance(label, str) or not label.startswith(check.adapter_prefix):
+        return False
+    if check.decision_url is not None:
+        if action.get("target_sha256") != _sha256(check.decision_url):
+            return False
+    if check.control_url is None:
+        return True
+    wanted = (label, _sha256(check.control_url))
+    for entry in entries:
+        other = entry.payload.get("action")
+        if (
+            entry.kind == "policy.decision"
+            and entry.seq < linked.seq
+            and entry.payload.get("allowed") is True
+            and isinstance(other, Mapping)
+            and (other.get("adapter"), other.get("target_sha256")) == wanted
+        ):
+            return True
+    return False
+
+
 def _evidence_agrees(
     row: Evidence,
     finding: Finding | None,
     chain_id: str,
     entries: list[LedgerEntry],
 ) -> bool:
-    """Against the ledger: excerpt hash, ids, policy version, adapter, and finding status
-    vs its last transition. Against this module's constants, because the ledger does not
-    record them: kind, expected, observed and the finding title."""
+    """Against the ledger: excerpt hash, ids, policy version, adapter (the row's and the
+    finding's), the linked decision, and finding status vs its last transition. Against the
+    per-check table, selected by the adapter in the ledger entry, because the ledger does
+    not record them: kind, expected, observed, and the finding's title and CWE."""
     by_seq = {entry.seq: entry for entry in entries}
     entry = by_seq.get(row.ledger_seq)
     if finding is None or entry is None or entry.kind != "evidence":
         return False
     recorded = entry.payload
+    check = check_for(recorded.get("adapter"))
+    if check is None:
+        return False
     decision_seq = recorded.get("decision_seq")
     decision = by_seq.get(decision_seq) if isinstance(decision_seq, int) else None
     transitions = [
@@ -347,19 +484,17 @@ def _evidence_agrees(
         for e in entries
         if e.kind == "finding.transition" and e.payload.get("finding_id") == finding.id
     ]
-    digest = hashlib.sha256(row.redacted_excerpt.encode("utf-8", "surrogatepass")).hexdigest()
+    digest = _sha256(row.redacted_excerpt)
     return (
-        (row.kind, row.expected, row.observed, finding.title)
-        == (EVIDENCE_KIND, EXPECTED, OBSERVED, TITLE)
+        (row.kind, row.expected, row.observed, finding.title, finding.cwe)
+        == (check.evidence_kind, check.expected, check.observed, check.title, check.cwe)
         and row.ledger_chain == chain_id
         and digest == row.content_sha256 == recorded.get("content_sha256")
         and recorded.get("evidence_id") == row.id
         and recorded.get("finding_id") == row.finding_id == finding.id
         and recorded.get("policy_version") == row.policy_version
-        and recorded.get("adapter") == row.adapter
-        and decision is not None
-        and decision.kind == "policy.decision"
-        and decision.payload.get("allowed") is True
+        and recorded.get("adapter") == row.adapter == finding.source_adapter
+        and _decision_agrees(check, decision, entries)
         and bool(transitions)
         and transitions[-1] == finding.status
         and row.id in finding.evidence_ids
@@ -371,6 +506,19 @@ def _ledger_id(entry: LedgerEntry, key: str) -> str:
     return value if isinstance(value, str) else f"unreadable at ledger sequence {entry.seq}"
 
 
+def _finding_agrees(finding: Finding, status: object, adapters: list[object]) -> bool:
+    """The finding row against the one check its ledger evidence entries name. No such
+    entry, an unknown adapter or two different checks: it cannot agree."""
+    found = [check_for(adapter) for adapter in adapters]
+    if not found or any(check is None or check is not found[0] for check in found):
+        return False
+    check = found[0]
+    assert check is not None
+    return (finding.title, finding.cwe, finding.status) == (check.title, check.cwe, status) and (
+        finding.source_adapter == check.adapter
+    )
+
+
 def _reconcile(
     entries: list[LedgerEntry],
     findings: list[Finding],
@@ -380,11 +528,14 @@ def _reconcile(
     """Both directions: every ledger record needs its row and every row its record."""
     last_status: dict[str, object] = {}
     recorded: dict[str, None] = {}  # evidence ids, in ledger order
+    claimed: dict[str, list[object]] = {}  # finding id -> adapters of its evidence entries
     for entry in entries:
         if entry.kind == "finding.transition":
             last_status[_ledger_id(entry, "finding_id")] = entry.payload.get("to")
         elif entry.kind == "evidence":
             recorded[_ledger_id(entry, "evidence_id")] = None
+            adapters = claimed.setdefault(_ledger_id(entry, "finding_id"), [])
+            adapters.append(entry.payload.get("adapter"))
     finding_ids = {row.id for row in findings}
     evidence_ids = {row.id for row in evidence}
     with_evidence = {row.finding_id for row in evidence}
@@ -401,7 +552,7 @@ def _reconcile(
     for finding in findings:
         if finding.id not in last_status:
             problems.append(IntegrityProblem("finding_row_unrecorded", finding.id))
-        elif (finding.title, finding.status) != (TITLE, last_status[finding.id]):
+        elif not _finding_agrees(finding, last_status[finding.id], claimed.get(finding.id, [])):
             problems.append(IntegrityProblem("finding_row_differs", finding.id))
     for row in evidence:
         if row.id not in recorded:
@@ -449,6 +600,7 @@ async def collect_report(
     org_id: str,
     outcome: ReportOutcome,
     target_kind: TargetKind,
+    sql_result: str | None = None,
 ) -> ReportModel:
     check_config(settings, engine)
     backend = PostgresChainBackend(engine)
@@ -513,6 +665,7 @@ async def collect_report(
         integrity=IntegrityCheck(gaps, _reconcile(entries, findings, evidence, checks)),
         outcome=outcome,
         target_kind=target_kind,  # in memory only: it chooses the report wording
+        sql_result=sql_result,  # in memory only; the renderer enforces a closed set
         verify=VerifyResponse(
             result=checked.result,
             first_bad_seq=checked.first_bad_seq,

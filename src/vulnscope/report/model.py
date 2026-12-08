@@ -76,3 +76,6 @@ class ReportModel:
     verify: VerifyResponse
     integrity: IntegrityCheck  # required: there is no default "ok"
     target_kind: TargetKind  # required: a default could make a false claim
+    # ADR-0016, lab app only: "indicator", "not_run" or a reason code from the renderer's
+    # closed set. None is reported as "no result recorded", never as a result.
+    sql_result: str | None = None

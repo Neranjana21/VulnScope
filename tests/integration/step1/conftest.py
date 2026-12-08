@@ -6,8 +6,9 @@ from __future__ import annotations
 import os
 import re
 import sys
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Generator
 from pathlib import Path
+from typing import Any
 from urllib.parse import urlsplit
 
 import pytest
@@ -56,3 +57,16 @@ async def engine(settings: Settings) -> AsyncIterator[AsyncEngine]:
         yield built
     finally:
         await built.dispose()
+
+
+@pytest.fixture
+def body_data() -> None:
+    """Marker fixture: see ``lab_fake.withhold_body_details``."""
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_makereport(item: Any, call: Any) -> Generator[None, Any, None]:
+    outcome = yield
+    from lab_fake import withhold_body_details
+
+    withhold_body_details(item, call, outcome.get_result())

@@ -227,7 +227,11 @@ def test_command_end_to_end(
     with FakeLabApp(OK) as app:
         code, out = _run_command(tmp_path, capsys)
     assert code == 0, out
-    assert len(app.requests) == 1 and app.requests[0].startswith(b"HEAD / HTTP/1.1\r\n")
+    assert [request.split(b"\r\n", 1)[0] for request in app.requests] == [
+        b"HEAD / HTTP/1.1",
+        b"GET /rest/products/search?q=vsctl7f3a HTTP/1.1",
+        b"GET /rest/products/search?q=' HTTP/1.1",
+    ]
     for needle in (
         "lab_isolation=not_verified",
         "step=lab_app outcome=issue finding_status=confirmed",

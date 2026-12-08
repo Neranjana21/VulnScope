@@ -52,6 +52,18 @@ class CheckResult:
 
 
 @dataclass(frozen=True)
+class SearchResponse:
+    """What the sender keeps of one GET of the SQL error check (ADR-0016): the status and
+    one boolean. The body is searched in memory and dropped; nothing else of it is kept.
+
+    ``signature_present`` is None when the body was not read (a 3xx).
+    """
+
+    status: int
+    signature_present: bool | None
+
+
+@dataclass(frozen=True)
 class RedactedEvidence:
     """``content_sha256`` is the SHA-256 of the stored excerpt bytes (UTF-8)."""
 

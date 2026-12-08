@@ -3,13 +3,19 @@
 ADR-0014 command (``python -m devpath.step1b``). It takes no target, host or port: the
 only target is the sealed ``JUICE_SHOP`` object, 127.0.0.1 on its fixed port. The port
 cannot identify the application, so the operator attests what listens there. It starts
-no server, container or other process. One HEAD of ``/``, the same five-header presence
-check and the same guarded path as ``devpath.step1``. Output follows that command's
-rules: fixed keys, ids, counts, rule ids and constants only, never exception text.
+no server, container or other process. First one HEAD of ``/``, the same five-header
+presence check and the same guarded path as ``devpath.step1``. Then, only if that check
+completed, the SQL error check (ADR-0016): a control GET and, after a clean control, a
+probe GET. Each request has its own recorded decision. Output follows that command's
+rules: fixed keys, ids, counts, rule ids and constants only, never exception text and
+nothing derived from a response body beyond the verdict.
 
-Exit codes: 0 for a completed check (issue or no issue) with the ledger and report
-checks ok; 1 for anything else, including a failed connection (no finding); 2 for a
-usage error or configuration refusal.
+An earlier ``report.html`` in ``--out`` is removed at the start, so a run that stops
+early leaves no report.
+
+Exit codes: 0 if both checks completed (issue or no issue) with the ledger and report
+checks ok; 1 for anything else, including a failed connection or an unusable response
+(no finding from that check); 2 for a usage error or configuration refusal.
 """
 
 from __future__ import annotations
@@ -23,24 +29,70 @@ from pathlib import Path
 from typing import Any
 
 from devpath import LABEL
+from devpath.checks import HEADER_CHECK, SQL_CHECK
 from devpath.engagement import ConfigRefused, require_task_database, seed_engagement
-from devpath.runner import collect_report, run_check
+from devpath.runner import RunOutcome, collect_report, run_check, run_sql_check
 from devpath.step1 import _checks_ok, _joined, _Parser, _rule, _say, _UsageError
 from devpath.targets import JUICE_SHOP
 from vulnscope.config import Settings
 from vulnscope.db.session import get_async_engine
 from vulnscope.ledger.postgres_backend import PostgresChainBackend
-from vulnscope.report.render import render_report
+from vulnscope.policy.ratelimit import InMemoryRateLimitStore
+from vulnscope.report.labels import status_label
+from vulnscope.report.model import ReportModel
+from vulnscope.report.render import render_report, sql_indicator_verified
 from vulnscope.validate.types import HEADER_NAMES
 
 DEFAULT_OUT = ".reports/step1b"  # git-ignored
 REPORT_FILE = "report.html"
+_COMPLETED = ("issue", "no_issue")
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = _Parser(prog="python -m devpath.step1b", description=LABEL, allow_abbrev=False)
     parser.add_argument("--out", default=DEFAULT_OUT, help="directory for the HTML report")
     return parser
+
+
+def _status(model: ReportModel, result: RunOutcome) -> str:
+    status = next((f.status for f in model.findings if f.id == result.finding_id), "none")
+    return status if status in ("none", "confirmed") else "unexpected"
+
+
+def _sql_result(result: RunOutcome | None) -> str:
+    """For the report: "indicator", "not_run" or the runner's fixed reason code."""
+    if result is None:
+        return "not_run"
+    if result.outcome == "issue":
+        return "indicator"
+    return result.detail or "not_run"
+
+
+def _say_sql(model: ReportModel, result: RunOutcome | None) -> None:
+    found = result is not None and result.outcome == "issue"
+    # The indicator is claimed only if the rows and the ledger passed the report's check.
+    verified = found and sql_indicator_verified(model, result.finding_id if result else None)
+    verdict = "error_based_sql_injection_indicator" if verified else "not_indicated"
+    outcome = "not_run" if result is None else result.outcome
+    reason = "none" if verified else _sql_result(result)
+    status = "none" if result is None else _status(model, result)
+    if found and not verified:
+        verdict, outcome, reason = "not_verified", "not_verified", "report_check_failed"
+    if status != "none":
+        status = status_label(SQL_CHECK.adapter_name, status) if verified else "not_verified"
+    _say(
+        step="sql_error",
+        result=verdict,
+        outcome=outcome,
+        reason=reason,
+        finding_status=status,
+        finding_id=(result and result.finding_id) or "none",
+        decision_seq=_joined(() if result is None else result.decision_seqs),
+    )
+    _say(exploitation="not_tested", target_identity="not_verified")
+    for item in model.evidence:
+        if result is not None and item.finding_id == result.finding_id:
+            _say(evidence_id=item.id, ledger_seq=item.ledger_seq)
 
 
 async def _run(out: Path) -> int:
@@ -58,14 +110,19 @@ async def _run(out: Path) -> int:
         _say(step="seed", engagement_id=seeded.engagement_id)
         _say(target_identity="not_verified", lab_isolation="not_verified")
 
-        result = await run_check(stub=JUICE_SHOP, **ids)
-        model = await collect_report(outcome=result.outcome, target_kind="lab_app", **ids)
+        limits = InMemoryRateLimitStore()  # one store, so the rate limit covers all three
+        result = await run_check(stub=JUICE_SHOP, rate_limit_store=limits, **ids)
+        sql: RunOutcome | None = None
+        if result.outcome in _COMPLETED:  # otherwise nothing more is sent
+            sql = await run_sql_check(stub=JUICE_SHOP, rate_limit_store=limits, **ids)
+        model = await collect_report(
+            outcome=result.outcome, target_kind="lab_app", sql_result=_sql_result(sql), **ids
+        )
 
-        status = next((f.status for f in model.findings if f.id == result.finding_id), "none")
         _say(
             step="lab_app",
             outcome=result.outcome,
-            finding_status=status if status in ("none", "confirmed") else "unexpected",
+            finding_status=status_label(HEADER_CHECK.adapter_name, _status(model, result)),
             finding_id=result.finding_id or "none",
             observation=result.detail or "none",
             decision_seq=_joined(result.decision_seqs),
@@ -82,6 +139,7 @@ async def _run(out: Path) -> int:
                     (v for v in ("absent", "present") if f"{name}: {v}" in lines), "mismatch"
                 )
                 _say(header=name, verdict=verdict)
+        _say_sql(model, sql)
 
         _say(step="verify", result=model.verify.result, records=model.verify.records)
         chain = f"engagement:{seeded.engagement_id}"
@@ -92,13 +150,22 @@ async def _run(out: Path) -> int:
         _say(report_check=model.integrity.status, report_problems=len(model.integrity.problems))
 
         out.mkdir(parents=True, exist_ok=True)
-        (out / REPORT_FILE).write_text(render_report(model), encoding="utf-8")
+        document = render_report(model)
+        # "x": create only. A file or symlink that appeared since the start is not written to.
+        with (out / REPORT_FILE).open("x", encoding="utf-8") as report:
+            report.write(document)
         _say(report_written="true", report_file=REPORT_FILE)
 
-        if result.outcome == "issue":
-            completed = status == "confirmed" and checks_ok
-        else:
-            completed = result.outcome == "no_issue" and not model.findings
+        runs = (result, sql)
+        completed = all(run is not None and run.outcome in _COMPLETED for run in runs)
+        found = [run for run in runs if run is not None and run.outcome == "issue"]
+        # Exactly the findings of this run, each confirmed, and nothing else.
+        completed = completed and sorted(f.id for f in model.findings) == sorted(
+            run.finding_id or "" for run in found
+        )
+        if found:
+            completed = completed and checks_ok
+            completed = completed and all(_status(model, run) == "confirmed" for run in found)
         ok = completed and model.verify.result == "ok" and model.integrity.status == "ok"
         return 0 if ok else 1
     finally:
@@ -115,7 +182,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     logging.disable(logging.CRITICAL)
     print(LABEL)
     try:
-        code = asyncio.run(_run(Path(args.out)))
+        out = Path(args.out)
+        # Before anything can fail: an earlier report must never read as this run's result.
+        # unlink removes a symlink itself, never what it points to.
+        (out / REPORT_FILE).unlink(missing_ok=True)
+        code = asyncio.run(_run(out))
     except ConfigRefused as refusal:
         _say(refused=refusal.code)
         return 2

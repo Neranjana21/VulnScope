@@ -21,7 +21,7 @@ The design is enterprise-grade in ambition; the implementation grows slice by sl
 | Hash-chained ledger, verification, signed checkpoint support | Built, with limits (ADR-0003, ADR-0005) |
 | Control API: API keys, idempotency, revoke | Built, with limits (ADR-0006); keep it on localhost |
 | Database table grants applied by migrations | Built, with limits (ADR-0004) |
-| One response-header check and an HTML report | Development spike only (ADR-0012, ADR-0013, ADR-0014) |
+| One response-header check, one SQL error indicator check and an HTML report | Development spike only (ADR-0012, ADR-0013, ADR-0014, ADR-0016) |
 | Egress gateway, workers, broker, job tokens, isolation | Planned (ADR-0002) |
 | Tool adapters, discovery, further validators | Planned |
 | Attack graph, risk scoring, fix generation, retest, web UI, PDF report | Planned |
@@ -68,15 +68,22 @@ The lab flag is set inside the child command, after `--`. The default output dir
 
 Not verified while writing this README: first-time setup (installing dependencies, creating the container, filling in `.env`), what the wrapper script requires and does internally, and this command on a fresh checkout. These steps are not a complete setup guide.
 
-## Step 1b: the same check against a local lab app
+## Step 1b: two checks against a local lab app
 **STEP 1 DEVELOPMENT PATH: no gateway, no worker, not the security boundary.** A development spike, not a Slice 1 result or pre-gate pass ([ADR-0014](docs/adr/0014-dev-path-lab-target-allowlist.md)).
 
-`python -m devpath.step1b` runs the five-header presence check (one `HEAD /`) against `127.0.0.1:3000`, meant for a local OWASP Juice Shop, a deliberately vulnerable lab app. Its only option is `--out` (default `.reports/step1b`, git-ignored). It takes no target, host or port, and it pulls and starts nothing. It does not check cookies, server banners or `/ftp`, sends no GET and reads no response body.
+`python -m devpath.step1b` runs two checks against `127.0.0.1:3000`, meant for a local OWASP Juice Shop, a deliberately vulnerable lab app. Its only option is `--out` (default `.reports/step1b`, git-ignored). It takes no target, host or port, and it pulls and starts nothing. It does not check cookies, server banners or `/ftp`. It can send these three requests and no others, each only after its own recorded policy decision:
+
+1. `HEAD /`: the five-header presence check.
+2. `GET /rest/products/search?q=vsctl7f3a`: a harmless control, sent only if the header check completed.
+3. `GET /rest/products/search?q='`: the probe, one **raw quote only** (`%27` and every other spelling are refused), sent only if the control returned 200 without the error signature.
+
+**SQL error check** ([ADR-0016](docs/adr/0016-dev-path-sql-error-check.md)). It reports an *error-based SQL injection indicator* (CWE-89, unscored) only if the control returns 200 without one fixed database error signature and the probe returns 5xx with it. Otherwise it says *not indicated* with a fixed reason code, which does **not** mean the application is safe. **Exploitation is not tested**, and the check **cannot identify Juice Shop**. Each GET body is read in memory, up to 64 KiB, searched for the signature and then **discarded**: no body, body hash, excerpt, error text or length is stored, logged or printed. Discarding is not secure erasure, and the control response may carry application data while it is held. An encoded, over-cap, cut-short or close-delimited body gives no result, nor do bytes seen after a response's declared end (best effort). The finding is stored as `confirmed` but the report and command call it *indicated (likely injectable, exploitation not tested)*. `devpath.step1b` removes an earlier `report.html` from `--out` when it starts. The route, the effect of the quote and the signature are from memory and **unverified against the real application**. The report shows a static line for reproducing the request and a static parameterised-query snippet.
 
 **Limits, read first**
 - **Port 3000 cannot identify Juice Shop.** Whatever listens there receives the request, including your own development server. By running the command you attest that it is your local Juice Shop; the engagement statement records that.
 - **Isolation:** lab isolation not verified. The settings below are lab hygiene, not the worker boundary.
-- SEC-6 (structural log scrubbing) and GR-SEC-9 remain open.
+- SEC-6 (structural log scrubbing) and GR-SEC-9 remain open, now including while response bodies are read.
+- This is a development spike, not the security boundary.
 - Only a fake listener bound by the tests has been exercised, not a real Juice Shop.
 
 ### Starting the lab app (you run these)
@@ -98,7 +105,7 @@ When finished:
 docker stop vulnscope-juice && docker network rm vulnscope-lab
 ```
 
-### Running the check
+### Running the checks
 With the same prerequisites as the Step 1 demo:
 
 ```bash
@@ -106,15 +113,16 @@ PYTHONPATH=src:. python scripts/with_task_db.py --mode task --task s --lock-wait
   env VULNSCOPE_ENABLE_LAB=1 python -m devpath.step1b --out .reports/step1b
 ```
 
-This command has not been run against a real lab app. It exits 0 when the check completes (`issue` or `no_issue`) and the ledger and report checks are ok; 1 for anything else, such as nothing listening (`connection_error`, no finding) or a redirect; 2 on a usage error or configuration refusal.
+This command has not been run against a real lab app. It exits 0 when both checks complete (`issue` or `no_issue`) and the ledger and report checks are ok; 1 for anything else, such as nothing listening (`connection_error`, no finding), a redirect or an unusable response; 2 on a usage error or configuration refusal. If the header check does not complete, the SQL check is not run.
 
 ## What this does not prove (development spike)
-**Step 1 is a development spike. It is NOT the security boundary, NOT a Slice 1 result and NOT a Slice 1 pre-gate pass.** That pre-gate has been neither run nor passed, its blockers remain open, and the preceding Slice 0 is not closed by this work. `devpath/` is to be deleted when Step 2 lands (ADR-0013). It is a temporary exception to the target design: it opens a socket without a gateway, only to `127.0.0.1`, to its own stub or (ADR-0014) port 3000. The points below were written for the Step 1 demo; they apply to Step 1b too, except where they say only the stub is contacted.
+**Step 1 is a development spike. It is NOT the security boundary, NOT a Slice 1 result and NOT a Slice 1 pre-gate pass.** That pre-gate has been neither run nor passed, its blockers remain open, and the preceding Slice 0 is not closed by this work. `devpath/` is to be deleted when Step 2 lands (ADR-0013). It is a temporary exception to the target design: it opens a socket without a gateway, only to `127.0.0.1`, to its own stub or (ADR-0014) port 3000. The points below were written for the Step 1 demo; they apply to Step 1b too, except where they say only the stub is contacted or describe only the header check. The two GETs and the body reading of ADR-0016 exist only in Step 1b.
 
 **Enforcement and isolation**
 - There is no gateway, worker, queue, job token, process isolation or network isolation.
 - Enforcement is in-process code. A code bug or other in-process code can bypass it: by patching the sender or its helpers, calling the private send function, opening its own socket, putting a different `127.0.0.1` listener (including a swapped, duplicated or inherited one) into a real stub object, or injecting a fake ledger or engagement view, which would satisfy the "recorded decision" requirement without a real record (requests still go only to the stub).
 - The policy engine does not restrict ports. The lab profile would allow any loopback service, including the database; the sender pins `127.0.0.1` and either the stub's own port or the constant 3000.
+- The policy engine also does not scope by method, path or query (its parser only rejects some characters, including `%`). The sender's pin on three fixed requests is the only such control.
 
 **What is checked**
 - Five headers, one HEAD per check: `content-security-policy`, `x-frame-options`, `x-content-type-options`, `referrer-policy`, `permissions-policy`.
@@ -122,6 +130,7 @@ This command has not been run against a real lab app. It exits 0 when the check 
 - Redirects are not followed.
 - `devpath.step1` contacts only its own local stub; `devpath.step1b` contacts only `127.0.0.1:3000`. DNS, TLS and real targets are not exercised, and no real lab app has been exercised by tests.
 - Findings are unscored (ADR-0012): no CVSS score, and severity is not assessed.
+- SQL error check (Step 1b only): one parameter, one raw quote and one signature. Exploitation is not tested. The ledger does not record what a request was answered with.
 
 **Evidence, ledger and operations**
 - The demo creates no ledger checkpoint, so tail truncation or a rewritten chain is undetectable.
@@ -134,10 +143,10 @@ This command has not been run against a real lab app. It exits 0 when the check 
 
 **Review findings** (one review, one fix round and one verifier pass; none of these is independent proof of correctness)
 - **F1, fixed with a remaining gap:** a request could be sent when a revoke committed while the allow decision was being recorded. The engagement status and window are now re-read after that record, just before any socket is created, and nothing is sent if the check refuses or fails. A revoke or expiry after that re-read but before the bytes leave is not prevented. A refusal at this point leaves the allow entry in the ledger, with nothing sent and no separate refusal entry. This is accepted for the development spike only; backlog BL-S1-F9: record the abort when Step 2 lands.
-- **F2, fixed with limits:** the report now compares ledger and rows in both directions, shows a report-level mismatch, and says "check incomplete" when it cannot read enough of the ledger. Evidence hash, identifiers, policy version, adapter and finding status are compared with the ledger. Evidence kind, expected and observed text and the finding title are compared with fixed values in the code, because the ledger does not record them. Severity, CVSS, priority, asset ID, taxonomy, identity label, timestamps and other unlisted fields are not compared. Deletion is detected, not prevented. Rows and ledger are read separately, so a report made during a run can show a false mismatch.
+- **F2, fixed with limits:** the report now compares ledger and rows in both directions, shows a report-level mismatch, and says "check incomplete" when it cannot read enough of the ledger. Evidence hash, identifiers, policy version, adapter and finding status are compared with the ledger. Evidence kind, expected and observed text, the finding title and CWE are compared with fixed values in the code, chosen per check by the adapter name in the ledger, because the ledger does not record them. For the SQL check the ledger must also hold the allow decisions for the fixed control and probe URLs. Severity, CVSS, priority, asset ID, taxonomy, identity label, timestamps and other unlisted fields are not compared. Deletion is detected, not prevented. Rows and ledger are read separately, so a report made during a run can show a false mismatch.
 - **Edited score fields:** editing the severity of an unscored finding stops report generation with a validation error instead of showing a mismatch; the code suggests some CVSS or priority edits do the same.
 - **F3:** only the database name is checked, not the database host.
-- **F4:** each run gets a new rate-limit store, so the request rate limit does not apply across runs.
+- **F4:** each command run gets a new rate-limit store, so the request rate limit does not apply across command runs. Within one `devpath.step1b` run, its three requests share one store.
 - **F5:** ADR-0013 does not mention that a caller can inject a fake ledger or engagement view.
 - **F6:** window-expiry coverage is thin. No committed real-database test covers window expiry, or a failed or timed-out re-read, before sending.
 - **F7:** the invisible-character source guard does not cover `docs/` or `scripts/` (nor migrations or the project file).

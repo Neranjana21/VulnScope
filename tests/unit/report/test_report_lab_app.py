@@ -49,8 +49,10 @@ def test_the_lab_reproduce_line() -> None:
         "lab hygiene, not the worker boundary",
         "deliberately vulnerable lab app",
         "present or absent",
-        "Cookies, server banners, paths other than /, GET requests and response bodies are "
-        "not examined",
+        "Cookies and server banners are not examined",
+        "Apart from HEAD /, no path or request other than the two fixed GETs of the SQL error "
+        "check is sent",
+        "Only the status and whether the signature was present are used",
         "No redirect is followed",
         "No egress gateway, worker, queue, job token, process or network isolation",
         "not the security boundary and not a Slice 1 result",
