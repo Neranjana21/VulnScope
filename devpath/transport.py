@@ -271,6 +271,10 @@ async def _search_body(sock: socket.socket, conn: h11.Connection) -> bool:
                     raise _WireError("body_too_large")
                 body += event.data
             elif isinstance(event, h11.EndOfMessage):
+                # Bytes already read past the declared end: the framing cannot be trusted.
+                # Best effort only; bytes not yet read are never seen.
+                if conn.trailing_data[0]:
+                    raise _WireError("protocol_error")
                 return ERROR_SIGNATURE in body
             else:
                 raise _WireError("protocol_error")

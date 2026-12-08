@@ -1,7 +1,7 @@
 """One database error signature after a single quote (ADR-0016). Pure and read-only.
 
 The input is two statuses and one boolean each: no response body reaches this package.
-An indicator needs BOTH a clean 2xx control and a 5xx probe carrying the signature.
+An indicator needs BOTH a clean 200 control and a 5xx probe carrying the signature.
 Anything else is "not indicated" with a reason from a closed set, and is never a claim
 that the application is safe. Exploitation is not tested.
 """
@@ -56,11 +56,11 @@ def _unreadable(response: SearchResponse) -> SqlResult | None:
 
 
 def control_stop(control: SearchResponse) -> SqlResult | None:
-    """None only for a 2xx control without the signature: only then may the probe be sent."""
+    """None only for a 200 control without the signature: only then may the probe be sent."""
     unreadable = _unreadable(control)
     if unreadable is not None:
         return unreadable
-    if not 200 <= control.status < 300:
+    if control.status != 200:  # 204, 206 and other 2xx are not a complete answer
         return SqlResult("inconclusive", "control_not_success")
     if control.signature_present is not False:
         return SqlResult("inconclusive", "control_has_signature")

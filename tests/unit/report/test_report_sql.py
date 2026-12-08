@@ -221,3 +221,53 @@ def test_the_lab_limits_no_longer_claim_that_no_get_is_sent() -> None:
         "The only request is the header presence check",
     ):
         assert stale not in text
+
+
+SQL_LABEL = "indicated (likely injectable, exploitation not tested)"
+
+
+def _confirmed(model: ReportModel) -> ReportModel:
+    findings = tuple(f.model_copy(update={"status": "confirmed"}) for f in model.findings)
+    return dataclasses.replace(model, findings=findings)
+
+
+def test_a_confirmed_sql_row_is_shown_as_indicated() -> None:
+    document = render_report(_confirmed(sql_model()))
+    assert f"Status {SQL_LABEL}" in " ".join(section(document, 3).split())
+    assert "confirmed" not in section(document, 0) + section(document, 3)
+
+
+@pytest.mark.parametrize("case", UNVERIFIED)
+def test_unverified_sql_rows_are_never_called_confirmed(case: str) -> None:
+    document = render_report(_confirmed(_unverified()[case]))
+    findings = " ".join(section(document, 3).split())
+    assert "Status not verified" in findings
+    assert "confirmed" not in findings and SQL_LABEL not in findings
+
+
+@pytest.mark.parametrize("integrity", ["ok", "mismatch"])
+def test_the_problem_table_does_not_call_a_finding_confirmed(integrity: str) -> None:
+    check = _integrity(codes=("confirmed_without_evidence",) if integrity == "mismatch" else ())
+    document = render_report(dataclasses.replace(_confirmed(sql_model()), integrity=check))
+    assert "confirmed" not in section(document, 3)
+
+
+def test_a_header_finding_keeps_its_wording() -> None:
+    header = SourceAdapter(name="devpath.security_headers", version="1")
+    base = make_model()
+    finding = base.findings[0].model_copy(
+        update={"status": "confirmed", "source_adapter": header}
+    )
+    item = base.evidence[0].model_copy(update={"adapter": header})
+    model = dataclasses.replace(base, findings=(finding,), evidence=(item,))
+    assert "Status confirmed" in " ".join(section(render_report(model), 3).split())
+
+
+def test_the_label_is_chosen_in_one_place_by_adapter_name() -> None:
+    from vulnscope.report.labels import status_label
+
+    assert status_label("devpath.sql_error", "confirmed") == SQL_LABEL
+    assert status_label("devpath.security_headers", "confirmed") == "confirmed"
+    for unknown in (None, "", "devpath.unknown", "DEVPATH.SQL_ERROR"):
+        assert status_label(unknown, "confirmed") == "not verified"
+    assert status_label("devpath.sql_error", "candidate") == "candidate"

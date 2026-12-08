@@ -16,6 +16,7 @@ from collections.abc import Iterable, Sequence
 
 from vulnscope.models.schemas.finding import EvidenceView, FindingView
 from vulnscope.policy.types import RuleId
+from vulnscope.report.labels import SQL_ADAPTER, status_label
 from vulnscope.report.model import ReportModel, TargetKind
 from vulnscope.validate.sql_error import INDICATOR_EXCERPT, SQL_REASONS
 from vulnscope.validate.types import HEADER_NAMES, HeaderName
@@ -29,6 +30,8 @@ MAX_EVIDENCE = 100
 MAX_LIST_ITEMS = 100
 MAX_PROBLEMS = 500
 _CHECK_WORDS = {"ok": "ok", "mismatch": "MISMATCH", "incomplete": "check incomplete"}
+# The record can be an SQL finding, which is never worded as "confirmed" (ADR-0016).
+_PROBLEM_WORDS = {"confirmed_without_evidence": "status_without_evidence"}
 
 _TOO_BIG = "report exceeds the size cap"
 _UNSAFE_CATEGORIES = frozenset({"Cc", "Cf", "Cs", "Zl", "Zp"})
@@ -149,7 +152,7 @@ _LAB_ADDED: tuple[str, ...] = (
     "request other than the two fixed GETs of the SQL error check is sent.",
     "SEC-6 and GR-SEC-9 remain open while a lab app's responses are read.",
     "The SQL error check is part of a development spike, not the security boundary. It "
-    "reports an indicator only if the control returned 2xx without one fixed database error "
+    "reports an indicator only if the control returned 200 without one fixed database error "
     "signature and the probe returned 5xx with it. Exploitation was not tested, no data "
     "access is shown, and other causes of such an error are not ruled out. A result of not "
     "indicated does not show safety: one parameter, one input and one signature are tried.",
@@ -157,7 +160,9 @@ _LAB_ADDED: tuple[str, ...] = (
     "memory only and then dropped. Only the status and whether the signature was present are "
     "used: no body, body hash, excerpt, error text or length is stored. The memory is not "
     "securely erased, and the control response may carry application data while it is held. "
-    "A content-encoded, over-cap, cut-short or close-delimited body gives no result.",
+    "A content-encoded, over-cap, cut-short or close-delimited body gives no result, and so "
+    "do bytes seen after the declared end of a response (a best-effort check: bytes not yet "
+    "read are not seen).",
     "The route, the effect of the quote and the signature come from memory and are "
     "unverified against a real application. That these GETs change no state is an "
     "expectation, not something this check proves.",
@@ -190,7 +195,6 @@ _REPRODUCE: dict[TargetKind, tuple[str, str]] = {
 
 
 # ADR-0016. Constants of this module, never target data.
-_SQL_ADAPTER = "devpath.sql_error"
 # Everything a run can report besides an indicator. The codes of the development sender and
 # runner are repeated here because nothing under src/ may import them; a test keeps them equal.
 _SQL_NOT_INDICATED: frozenset[str] = frozenset(
@@ -345,7 +349,7 @@ def _verified_absent(model: ReportModel, finding: FindingView) -> tuple[HeaderNa
 def _verified_sql(model: ReportModel, finding: FindingView) -> bool:
     """Fail closed, as ``_verified_absent``: the whole report check is ok, every listed
     evidence row is present and agrees, and each excerpt is the one constant."""
-    if model.integrity.status != "ok" or finding.source_adapter.name != _SQL_ADAPTER:
+    if model.integrity.status != "ok" or finding.source_adapter.name != SQL_ADAPTER:
         return False
     linked = [item for item in model.evidence if item.finding_id == finding.id]
     if not linked or sorted(item.id for item in linked) != sorted(finding.evidence_ids):
@@ -358,6 +362,25 @@ def _verified_sql(model: ReportModel, finding: FindingView) -> bool:
     )
 
 
+def sql_indicator_verified(model: ReportModel, finding_id: str | None) -> bool:
+    """Whether this finding's SQL indicator may be claimed. The command uses the same rule."""
+    return any(f.id == finding_id and _verified_sql(model, f) for f in model.findings)
+
+
+def _shown_status(model: ReportModel, finding: FindingView) -> str:
+    """The adapter name is relied on only if the report check is ok, the evidence names the
+    same adapter and, for the SQL check, is verified. Otherwise it counts as undetermined."""
+    name: str | None = finding.source_adapter.name
+    agreed = model.integrity.status == "ok" and all(
+        item.adapter == finding.source_adapter
+        for item in model.evidence
+        if item.finding_id == finding.id
+    )
+    if not agreed or (name == SQL_ADAPTER and not _verified_sql(model, finding)):
+        name = None
+    return status_label(name, finding.status)
+
+
 def _sql_remediation(model: ReportModel, finding: FindingView) -> list[_Markup]:
     if model.target_kind != "lab_app" or not _verified_sql(model, finding):
         return [_el("p", _NOT_VERIFIED)]
@@ -366,7 +389,7 @@ def _sql_remediation(model: ReportModel, finding: FindingView) -> list[_Markup]:
 
 def _remediation_block(model: ReportModel, finding: FindingView) -> list[_Markup]:
     parts = [_el("p", _el("strong", "Remediation"))]
-    if finding.source_adapter.name == _SQL_ADAPTER:
+    if finding.source_adapter.name == SQL_ADAPTER:
         return parts + _sql_remediation(model, finding)
     absent = _verified_absent(model, finding)
     if absent is None:
@@ -427,7 +450,7 @@ def _evidence_block(model: ReportModel, item: EvidenceView) -> list[_Markup]:
     ]
 
 
-def _finding_block(finding: FindingView) -> list[_Markup]:
+def _finding_block(model: ReportModel, finding: FindingView) -> list[_Markup]:
     cvss, priority = finding.cvss, finding.priority
     return [
         _el("h3", "Finding: ", finding.title),
@@ -435,7 +458,7 @@ def _finding_block(finding: FindingView) -> list[_Markup]:
             [
                 ("Finding id", finding.id),
                 ("Asset id", finding.asset_id),
-                ("Status", finding.status),
+                ("Status", _shown_status(model, finding)),
                 ("Severity", "not assessed" if finding.severity is None else finding.severity),
                 ("CWE", _or_unstated(finding.cwe)),
                 ("Taxonomy", _joined(finding.taxonomy)),
@@ -485,7 +508,10 @@ def _integrity_block(model: ReportModel) -> list[_Markup]:
     if problems:
         parts.append(_el("p", "MISMATCH between the ledger and the result rows:"))
         rows = [_el("tr", _el("th", "Problem"), _el("th", "Record id"))]
-        rows += [_el("tr", _el("td", p.code), _el("td", p.record_id)) for p in problems]
+        rows += [
+            _el("tr", _el("td", _PROBLEM_WORDS.get(p.code, p.code)), _el("td", p.record_id))
+            for p in problems
+        ]
         parts.append(_el("table", *rows))
     return parts
 
@@ -497,7 +523,7 @@ def _findings_section(model: ReportModel) -> list[_Markup]:
     if not findings:
         parts.append(_el("p", "No findings."))
     for finding in findings:
-        parts += _finding_block(finding)
+        parts += _finding_block(model, finding)
         for item in evidence:
             if item.finding_id == finding.id:
                 parts += _evidence_block(model, item)

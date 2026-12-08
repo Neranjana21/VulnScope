@@ -491,8 +491,8 @@ def test_command_shows_the_indicator_and_leaks_nothing(
     assert (code, written) == (0, ["report.html"])
     for needle in (
         "step=sql_error result=error_based_sql_injection_indicator outcome=issue",
-        "finding_status=confirmed",
-        "reason=none",
+        "reason=none finding_status=indicated (likely injectable, exploitation not tested) ",
+        "step=lab_app outcome=issue finding_status=confirmed ",
         "exploitation=not_tested target_identity=not_verified",
         "evidence_checks_ok=true checked=2",
         "report_check=ok report_problems=0",
@@ -501,6 +501,33 @@ def test_command_shows_the_indicator_and_leaks_nothing(
     assert "http://" not in out and str(tmp_path) not in out
     assert "q=%27" not in out and "q='" not in out
     assert PHRASE in document.lower() and "MISMATCH" not in document
+
+
+def test_command_claims_no_indicator_when_the_evidence_row_was_edited(
+    settings: Settings,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    command = importlib.import_module("devpath.step1b")
+    collect = command.collect_report
+
+    async def edited_first(**kwargs: Any) -> Any:
+        async with AsyncSession(kwargs["engine"]) as session, session.begin():
+            query = select(Evidence).where(
+                Evidence.engagement_id == kwargs["engagement_id"],
+                Evidence.kind == "http.sql_error_signature",
+            )
+            (await session.execute(query)).scalar_one().observed = "edited"
+        return await collect(**kwargs)
+
+    monkeypatch.setattr(command, "collect_report", edited_first)
+    with FakeLabApp(routes(*hostile(_canary()))):
+        code, out, document = _command(tmp_path, capsys)
+    assert code == 1
+    assert "step=sql_error result=not_verified outcome=not_verified" in out
+    assert "error_based" not in out and "finding_status=indicated" not in out
+    assert "Status</th><td>confirmed" not in document
 
 
 def test_command_says_not_indicated(

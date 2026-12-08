@@ -42,8 +42,12 @@ CLEAN = (200, False)
 VERDICTS = [
     # control, probe, outcome, reason
     (CLEAN, (500, True), "issue", None),
-    ((204, False), (503, True), "issue", None),
-    ((299, False), (599, True), "issue", None),
+    (CLEAN, (503, True), "issue", None),
+    (CLEAN, (599, True), "issue", None),
+    ((201, False), (500, True), "inconclusive", "control_not_success"),
+    ((204, False), (503, True), "inconclusive", "control_not_success"),
+    ((206, False), (500, True), "inconclusive", "control_not_success"),
+    ((299, False), (599, True), "inconclusive", "control_not_success"),
     (CLEAN, (500, False), "no_issue", "probe_without_signature"),
     (CLEAN, (200, True), "no_issue", "probe_not_server_error"),
     (CLEAN, (200, False), "no_issue", "probe_not_server_error"),

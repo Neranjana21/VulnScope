@@ -10,6 +10,9 @@ probe GET. Each request has its own recorded decision. Output follows that comma
 rules: fixed keys, ids, counts, rule ids and constants only, never exception text and
 nothing derived from a response body beyond the verdict.
 
+An earlier ``report.html`` in ``--out`` is removed at the start, so a run that stops
+early leaves no report.
+
 Exit codes: 0 if both checks completed (issue or no issue) with the ledger and report
 checks ok; 1 for anything else, including a failed connection or an unusable response
 (no finding from that check); 2 for a usage error or configuration refusal.
@@ -26,6 +29,7 @@ from pathlib import Path
 from typing import Any
 
 from devpath import LABEL
+from devpath.checks import HEADER_CHECK, SQL_CHECK
 from devpath.engagement import ConfigRefused, require_task_database, seed_engagement
 from devpath.runner import RunOutcome, collect_report, run_check, run_sql_check
 from devpath.step1 import _checks_ok, _joined, _Parser, _rule, _say, _UsageError
@@ -34,8 +38,9 @@ from vulnscope.config import Settings
 from vulnscope.db.session import get_async_engine
 from vulnscope.ledger.postgres_backend import PostgresChainBackend
 from vulnscope.policy.ratelimit import InMemoryRateLimitStore
+from vulnscope.report.labels import status_label
 from vulnscope.report.model import ReportModel
-from vulnscope.report.render import render_report
+from vulnscope.report.render import render_report, sql_indicator_verified
 from vulnscope.validate.types import HEADER_NAMES
 
 DEFAULT_OUT = ".reports/step1b"  # git-ignored
@@ -64,13 +69,23 @@ def _sql_result(result: RunOutcome | None) -> str:
 
 
 def _say_sql(model: ReportModel, result: RunOutcome | None) -> None:
-    indicated = result is not None and result.outcome == "issue"
+    found = result is not None and result.outcome == "issue"
+    # The indicator is claimed only if the rows and the ledger passed the report's check.
+    verified = found and sql_indicator_verified(model, result.finding_id if result else None)
+    verdict = "error_based_sql_injection_indicator" if verified else "not_indicated"
+    outcome = "not_run" if result is None else result.outcome
+    reason = "none" if verified else _sql_result(result)
+    status = "none" if result is None else _status(model, result)
+    if found and not verified:
+        verdict, outcome, reason = "not_verified", "not_verified", "report_check_failed"
+    if status != "none":
+        status = status_label(SQL_CHECK.adapter_name, status) if verified else "not_verified"
     _say(
         step="sql_error",
-        result="error_based_sql_injection_indicator" if indicated else "not_indicated",
-        outcome="not_run" if result is None else result.outcome,
-        reason="none" if indicated else _sql_result(result),
-        finding_status="none" if result is None else _status(model, result),
+        result=verdict,
+        outcome=outcome,
+        reason=reason,
+        finding_status=status,
         finding_id=(result and result.finding_id) or "none",
         decision_seq=_joined(() if result is None else result.decision_seqs),
     )
@@ -107,7 +122,7 @@ async def _run(out: Path) -> int:
         _say(
             step="lab_app",
             outcome=result.outcome,
-            finding_status=_status(model, result),
+            finding_status=status_label(HEADER_CHECK.adapter_name, _status(model, result)),
             finding_id=result.finding_id or "none",
             observation=result.detail or "none",
             decision_seq=_joined(result.decision_seqs),
@@ -135,7 +150,10 @@ async def _run(out: Path) -> int:
         _say(report_check=model.integrity.status, report_problems=len(model.integrity.problems))
 
         out.mkdir(parents=True, exist_ok=True)
-        (out / REPORT_FILE).write_text(render_report(model), encoding="utf-8")
+        document = render_report(model)
+        # "x": create only. A file or symlink that appeared since the start is not written to.
+        with (out / REPORT_FILE).open("x", encoding="utf-8") as report:
+            report.write(document)
         _say(report_written="true", report_file=REPORT_FILE)
 
         runs = (result, sql)
@@ -164,7 +182,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     logging.disable(logging.CRITICAL)
     print(LABEL)
     try:
-        code = asyncio.run(_run(Path(args.out)))
+        out = Path(args.out)
+        # Before anything can fail: an earlier report must never read as this run's result.
+        # unlink removes a symlink itself, never what it points to.
+        (out / REPORT_FILE).unlink(missing_ok=True)
+        code = asyncio.run(_run(out))
     except ConfigRefused as refusal:
         _say(refused=refusal.code)
         return 2

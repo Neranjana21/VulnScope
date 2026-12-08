@@ -21,7 +21,7 @@ ADR-0014 allows one `HEAD /` to the sealed lab app target and reads no response 
 - **The probe is one raw quote (U+0027), never percent-encoded.** The first decision was `q=%27`. The policy target parser rejects any `%` anywhere in a target, so that probe was denied. The owner chose the raw quote rather than a policy change or a decision for a different URL than the one sent. The sender refuses `%27` and every other spelling. The text decided, the text hashed in the ledger and the bytes sent are the same; a test rebuilds the URL from the wire bytes and compares its SHA-256 with the ledger's `target_sha256`.
 - **The pin is the only method, path and query control.** The policy decides on scheme, host and port against scope; its only rule about the rest of the text is the character check above. The action has no method field, and the ledger stores scheme, host, port and the hash of the full URL, not the method.
 - `GET` sends `Host`, `Accept-Encoding: identity` and `Connection: close`. No cookie, credential or request body. No redirect is followed.
-- **One recorded ALLOW per request**, each followed by its own pre-send re-check and revoke watcher. The probe is sent only if the control returned 2xx without the signature. `devpath.step1b` runs the SQL check only if the header check completed, with one rate-limit store for all three requests. Policy limits are unchanged.
+- **One recorded ALLOW per request**, each followed by its own pre-send re-check and revoke watcher. The probe is sent only if the control returned exactly 200 without the signature. `devpath.step1b` runs the SQL check only if the header check completed, with one rate-limit store for all three requests. Policy limits are unchanged.
 
 **Response bodies.**
 - A GET body is read **in memory only, up to 64 KiB**, searched for the fixed bytes `SQLITE_ERROR` (case-sensitive), and **discarded**. Only the status and one boolean leave the sender.
@@ -31,7 +31,8 @@ ADR-0014 allows one `HEAD /` to the sealed lab app target and reads no response 
 - Discarding is not secure erasure: copies may remain in process memory (including parser and socket buffers) until reused.
 
 **Verdict and records.**
-- "error-based SQL injection indicator" only if the control is 2xx without the signature **and** the probe is 5xx with it. Everything else is "not indicated" with a reason from a closed set.
+- "error-based SQL injection indicator" only if the control is exactly 200 without the signature **and** the probe is 5xx with it. Everything else is "not indicated" with a reason from a closed set.
+- **Wording.** The stored status stays `confirmed` (no schema, state machine or ledger change), but the report and the command word it `indicated (likely injectable, exploitation not tested)`. `vulnscope.report.labels` makes that choice by adapter name. If the report check is not ok, the report words any `confirmed` status `not verified`, header findings included, because the rows naming the adapter cannot be relied on. The command then claims no indicator.
 - The finding carries CWE-89, stays unscored (ADR-0012) and links the probe decision's ledger sequence. The control decision is in the ledger and is not linked.
 - The evidence excerpt is a constant: control status class 2xx, signature absent; probe status class 5xx, signature present.
 - A per-check table (`devpath/checks.py`) holds title, CWE, evidence kind, expected and observed text for each check. The report selects the row by the adapter name and version in the `evidence` ledger entry. An unknown adapter or a field from another check is a mismatch. For the SQL check the ledger must also hold an allow decision for the fixed probe URL and an earlier one, with the same run label, for the fixed control URL.
@@ -53,7 +54,8 @@ ADR-0014 allows one `HEAD /` to the sealed lab app target and reads no response 
 - **Lab isolation not verified.**
 - The route, the effect of a raw quote (including that it behaves like a percent-encoded one) and the signature are **from memory and unverified**. That a raw quote is valid in a URL query (RFC 3986 sub-delimiters) was also not re-checked against the standard. Tests use only a fake listener that the test process binds.
 - The ledger does not record what a request was answered with. The report cannot prove the verdict from the ledger; it compares the excerpt hash and the code constants. In-process code could record a false finding (ADR-0013).
-- If the target closes a response with extra bytes after its declared length, they are ignored.
+- Bytes seen after the declared end of a GET response (control or probe) give `protocol_error` and no result. This is **best effort**: only bytes already read together with the response are seen. Later or still unread bytes are ignored.
+- A control other than exactly 200 (for example 204 or 206) is `control_not_success`.
 - All limits of ADR-0013 and ADR-0014 on enforcement, the re-check gap and the ledger apply. **SEC-6 (structural log scrubbing) and GR-SEC-9 (monotonic `chain_heads` trigger and DELETE-grant review) remain open**, and SEC-6 matters more now that bodies are read.
 - This is a **development spike, not the security boundary**.
 
