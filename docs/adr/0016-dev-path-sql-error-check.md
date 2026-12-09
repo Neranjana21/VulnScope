@@ -6,7 +6,7 @@ Label, unchanged: **STEP 1 DEVELOPMENT PATH: no gateway, no worker, not the secu
 This is not a Slice 1 result and not a Slice 1 pre-gate pass. That pre-gate has been neither run nor passed. (ADR number 0015 is reserved for scoring.)
 
 ## Context
-ADR-0014 allows one `HEAD /` to the sealed lab app target and reads no response body. We want one end-to-end indicator that needs a GET and a look at a response body: a database error after a single quote.
+ADR-0014 allows one `HEAD /` to the sealed lab app target and reads no response body. We want one end-to-end indicator that needs a GET and a look at a response body: a database error after one fixed probe input.
 
 ## Decision
 **Requests.** The sender can send exactly three requests and no others:
@@ -15,10 +15,10 @@ ADR-0014 allows one `HEAD /` to the sealed lab app target and reads no response 
 |---|---|---|
 | `HEAD_ROOT` | `HEAD /` | own stub, `JUICE_SHOP` |
 | `SQL_CONTROL` | `GET /rest/products/search?q=vsctl7f3a` | `JUICE_SHOP` only |
-| `SQL_PROBE` | `GET /rest/products/search?q='` | `JUICE_SHOP` only |
+| `SQL_PROBE` | `GET /rest/products/search?q=')` | `JUICE_SHOP` only |
 
 - Callers pass a **sealed shape object**, compared by identity. There is no method, path or query argument. Copies, new instances, subclasses, equal instances and strings are refused.
-- **The probe is one raw quote (U+0027), never percent-encoded.** The first decision was `q=%27`. The policy target parser rejects any `%` anywhere in a target, so that probe was denied. The owner chose the raw quote rather than a policy change or a decision for a different URL than the one sent. The sender refuses `%27` and every other spelling. The text decided, the text hashed in the ledger and the bytes sent are the same; a test rebuilds the URL from the wire bytes and compares its SHA-256 with the ledger's `target_sha256`.
+- **The probe is two raw characters, a quote (U+0027) then a closing parenthesis (U+0029), never percent-encoded.** On 2026-12-09 the owner found by hand that a lone quote returned 200 with an empty result on Juice Shop 20.4.0-SNAPSHOT, so the probe changed from the lone quote to `')`; the lone quote, raw or encoded, is now refused by the sender. The owner's manual test sent the characters raw, and the policy target parser accepts them raw (checked with the parser alone, no network). The first decision was `q=%27`. The policy target parser rejects any `%` anywhere in a target, so that probe was denied. The owner chose the raw quote rather than a policy change or a decision for a different URL than the one sent. The sender refuses `%27`, the old lone quote and every other spelling. The text decided, the text hashed in the ledger and the bytes sent are the same; a test rebuilds the URL from the wire bytes and compares its SHA-256 with the ledger's `target_sha256`.
 - **The pin is the only method, path and query control.** The policy decides on scheme, host and port against scope; its only rule about the rest of the text is the character check above. The action has no method field, and the ledger stores scheme, host, port and the hash of the full URL, not the method.
 - `GET` sends `Host`, `Accept-Encoding: identity` and `Connection: close`. No cookie, credential or request body. No redirect is followed.
 - **One recorded ALLOW per request**, each followed by its own pre-send re-check and revoke watcher. The probe is sent only if the control returned exactly 200 without the signature. `devpath.step1b` runs the SQL check only if the header check completed, with one rate-limit store for all three requests. Policy limits are unchanged.
@@ -42,17 +42,17 @@ ADR-0014 allows one `HEAD /` to the sealed lab app target and reads no response 
 ## safe_proof
 - **Method:** `GET` only, three fixed requests including the header check's `HEAD`.
 - **Endpoint class:** a product search that is expected only to read.
-- **Why it should not change state:** it is a search by a `GET`; the control value is a meaningless word; the probe is a single quote with no operator, comment, statement separator or second clause, so it is meant to break the quoting of a query, not to complete a different one. No credential or cookie is sent, so no user's session is involved.
+- **Why it should not change state:** it is a search by a `GET`; the control value is a meaningless word; the probe is a quote and a closing parenthesis with no operator, comment, statement separator or second clause, so it is meant to break the quoting of a query, not to complete a different one. No credential or cookie is sent, so no user's session is involved.
 - **Size cap:** one request each, 64 KiB of body held, then dropped.
 - **What is not proven:** all of this is expectation. **It is unverified against the real application.** A `GET` can change state (for example logging, counters, or a badly written endpoint), and the app may record that a challenge was attempted. The sender cannot tell what listens on the port, so these requests could reach a different local server.
 - **The control may return data.** A search can answer with product records or, on another server, anything at all. Up to 64 KiB of it is held in memory, searched for the signature and dropped.
 
 ## Stated limits
-- **Raw quote only.** One parameter, one input and one signature are tried. "Not indicated" does not show that the application is safe.
+- **One fixed raw input only.** One parameter, one input and one signature are tried. "Not indicated" does not show that the application is safe.
 - **Exploitation is not tested.** No data access or impact is shown. A server error that carries the signature can have other causes.
 - **Port 3000 cannot identify Juice Shop.**
 - **Lab isolation not verified.**
-- The route, the effect of a raw quote (including that it behaves like a percent-encoded one) and the signature are **from memory and unverified**. That a raw quote is valid in a URL query (RFC 3986 sub-delimiters) was also not re-checked against the standard. Tests use only a fake listener that the test process binds.
+- Observed once by the owner on 2026-12-09 against Juice Shop 20.4.0-SNAPSHOT (lone quote: 200 empty; `')`: 500 with the signature). Still one parameter, one input, one signature. Other versions or apps may differ. The observation is the owner's manual curl; VulnScope itself has never run this check against a real Juice Shop. That the raw characters are valid in a URL query (RFC 3986 sub-delimiters) was not re-checked against the standard. Tests use only a fake listener that the test process binds.
 - The ledger does not record what a request was answered with. The report cannot prove the verdict from the ledger; it compares the excerpt hash and the code constants. In-process code could record a false finding (ADR-0013).
 - Bytes seen after the declared end of a GET response (control or probe) give `protocol_error` and no result. This is **best effort**: only bytes already read together with the response are seen. Later or still unread bytes are ignored.
 - A control other than exactly 200 (for example 204 or 206) is `control_not_success`.
