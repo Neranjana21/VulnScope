@@ -209,7 +209,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         args = build_parser().parse_args(argv)
     except _UsageError:
-        _say(usage_error="true")
+        _say(usage_error="true", report_written="false")
         return 2
     print(BANNER)
     out = Path(args.out)
@@ -217,10 +217,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         _check_out_dir(out)
         code = asyncio.run(_run(args, out))
     except _Refused as refusal:
-        _say(refused=refusal.code)
+        _say(refused=refusal.code, report_written="false")
         return 2
     except BaseException as exc:  # noqa: B036 - class name only, whatever was raised
-        _say(error=type(exc).__name__)
+        _say(error=type(exc).__name__, report_written="false")
         return 1
     print(BANNER)
     return code
