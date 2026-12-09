@@ -14,10 +14,18 @@ import html
 import unicodedata
 from collections.abc import Iterable, Sequence
 
-from vulnscope.models.schemas.finding import EvidenceView, FindingView
+from vulnscope.models.schemas.finding import UNSCORED, EvidenceView, FindingView
 from vulnscope.policy.types import RuleId
 from vulnscope.report.labels import SQL_ADAPTER, status_label
 from vulnscope.report.model import ReportModel, TargetKind
+from vulnscope.validate.scoring import (
+    KEV_EPSS_NOTE,
+    POLICY_VERSION,
+    Assessment,
+    assess,
+    directive,
+    expected_fields,
+)
 from vulnscope.validate.sql_error import INDICATOR_EXCERPT, SQL_REASONS
 from vulnscope.validate.types import HEADER_NAMES, HeaderName
 
@@ -140,7 +148,39 @@ _LAB_REPLACED: dict[str, str] = {
         "DNS, TLS, redirect following and real targets are not exercised. The only requests "
         "are the header presence check and the two GETs of the SQL error check."
     ),
+    LIMITS[8]: (
+        "Header findings are unscored. Findings are unscored, with one exception: when an "
+        "offline context fixture is supplied, the SQL error indicator carries a preliminary "
+        "CVSS v4.0 score and a separate priority (see the scoring limits below)."
+    ),
+    LIMITS[12]: (
+        "The report-level check compares ledger entries and result rows in both directions for "
+        "this engagement. Compared with the ledger: evidence content hash, ids, policy version, "
+        "adapter and finding status. Compared with fixed constants in this code, selected per "
+        "check by the adapter name in the ledger, because the ledger does not record them: "
+        "evidence kind, expected and observed text, finding title and CWE. Severity, CVSS and "
+        "priority are compared with this code and the offline context fixture, not with the "
+        "ledger. Other fields (for example asset id, taxonomy, identity label and timestamps) "
+        "are not compared. An unverified, short or over-bound ledger read is reported as "
+        "incomplete."
+    ),
 }
+_SCORING_LIMITS: tuple[str, ...] = (
+    "Scoring is preliminary (ADR-0015). The base vector is a static vector assigned by the "
+    "assessor for the SQL error indicator only, and the context (security requirements, "
+    "modified metrics, threat E, exposure, asset criticality) is operator or our judgment from "
+    "an offline fixture, not observed or measured. The scoring uses an offline fixture, no live "
+    "threat intelligence: the finding has no CVE, so no KEV or EPSS value is used. An unset E "
+    "is scored as worst case. The priority is separate from CVSS, from fixed rules.",
+    "Scoring reconciliation: reconciliation checks scores against code and the fixture, not "
+    "the ledger, which does not record them. No score or priority is shown unless the report "
+    "check is ok and the stored fields equal what this code and the fixture give.",
+    "The cvss package (3.6, used unmodified) has no PyPI provenance attestation and was not "
+    "compared with the GitHub tag; its files were verified identical to the sdist and to the "
+    "wheel RECORD. The lock file hash-pins only cvss.",
+    "Nine FIRST example vectors reproduce in tests. No Base+Threat+Environmental example was "
+    "obtained verbatim, and no comparison with the FIRST web calculator was done.",
+)
 _LAB_ADDED: tuple[str, ...] = (
     "Port 3000 cannot identify Juice Shop: the sender cannot verify that whatever listens "
     "there is Juice Shop. It could be any other local server, such as your own development "
@@ -172,7 +212,7 @@ _LAB_ADDED: tuple[str, ...] = (
     "only through the hash of the constant evidence excerpt.",
 )
 LAB_APP_LIMITS: tuple[str, ...] = (
-    tuple(_LAB_REPLACED.get(item, item) for item in LIMITS) + _LAB_ADDED
+    tuple(_LAB_REPLACED.get(item, item) for item in LIMITS) + _LAB_ADDED + _SCORING_LIMITS
 )
 _LIMITS_BY_KIND: dict[TargetKind, tuple[str, ...]] = {
     "own_stub": LIMITS,
@@ -367,6 +407,27 @@ def sql_indicator_verified(model: ReportModel, finding_id: str | None) -> bool:
     return any(f.id == finding_id and _verified_sql(model, f) for f in model.findings)
 
 
+def scored_assessment(model: ReportModel, finding_id: str | None) -> Assessment | None:
+    """The score and priority of one finding, only if it may be shown as a result.
+
+    Fail closed: the SQL indicator must be verified (report check ok, every evidence row
+    agrees), a context must be present, and the stored severity, CVSS and priority must
+    equal what this code gives for that context. Anything else gives None, and then no
+    score, priority or directive is shown. The command uses the same rule.
+    """
+    context = model.context
+    if context is None or model.target_kind != "lab_app":
+        return None
+    for finding in model.findings:
+        if finding.id != finding_id or not _verified_sql(model, finding):
+            continue
+        wanted = expected_fields(context, sql_indicator=True)
+        stored = (finding.cvss, finding.priority, finding.severity)
+        if stored == (wanted.cvss, wanted.priority, wanted.severity):
+            return assess(context)
+    return None
+
+
 def _shown_status(model: ReportModel, finding: FindingView) -> str:
     """The adapter name is relied on only if the report check is ok, the evidence names the
     same adapter and, for the SQL check, is verified. Otherwise it counts as undetermined."""
@@ -450,27 +511,64 @@ def _evidence_block(model: ReportModel, item: EvidenceView) -> list[_Markup]:
     ]
 
 
-def _finding_block(model: ReportModel, finding: FindingView) -> list[_Markup]:
-    cvss, priority = finding.cvss, finding.priority
+_SCORE_NOT_SHOWN = (
+    "not shown: the stored score fields could not be verified against the evidence and the "
+    "offline context fixture"
+)
+_SCORE_NOTE = (
+    "Judgment, not measurement. The base vector is a static vector assigned by the assessor "
+    "for this indicator only; VC:L is a judgment, because the error alone does not prove data "
+    "access. The context values come from an offline fixture and are operator or our "
+    "judgment, not observed or measured. No live threat intelligence is used. A threat metric "
+    "E that is not set is scored as the worst case. This scoring is preliminary."
+)
+
+
+def _scored_blocks(assessed: Assessment, finding: FindingView) -> list[_Markup]:
+    cvss = finding.cvss
     return [
-        _el("h3", "Finding: ", finding.title),
         _table(
             [
-                ("Finding id", finding.id),
-                ("Asset id", finding.asset_id),
-                ("Status", _shown_status(model, finding)),
-                ("Severity", "not assessed" if finding.severity is None else finding.severity),
-                ("CWE", _or_unstated(finding.cwe)),
-                ("Taxonomy", _joined(finding.taxonomy)),
-                ("OWASP API", _or_unstated(finding.owasp_api)),
+                ("Version", cvss.version),
+                ("Base (CVSS-B)", f"{assessed.base_score} {assessed.base_severity}"),
+                ("Base vector", assessed.base_vector),
                 (
-                    "Source adapter",
-                    f"{finding.source_adapter.name} " f"{finding.source_adapter.version}",
+                    f"Contextual ({assessed.nomenclature})",
+                    f"{assessed.score} {assessed.severity}",
                 ),
-                ("First seen", finding.first_seen.isoformat()),
-                ("Last seen", finding.last_seen.isoformat()),
+                ("Contextual vector", assessed.vector),
+                ("Source", cvss.source),
+                ("Context fixture version (snapshot)", cvss.snapshot),
             ]
         ),
+        _el("p", _SCORE_NOTE),
+        _el("p", _el("strong", "Priority")),
+        _table(
+            [
+                ("Band", assessed.band),
+                ("Priority policy version", POLICY_VERSION),
+                ("Unknown inputs", _joined(assessed.unknown_inputs)),
+            ]
+        ),
+        _el("p", KEV_EPSS_NOTE),
+        _el("p", "Reasons:"),
+        _bullets(assessed.reasons),
+    ]
+
+
+def _score_blocks(model: ReportModel, finding: FindingView) -> list[_Markup]:
+    """Scored fields are a result only if ``scored_assessment`` verifies them; a scored
+    finding that does not verify shows none of its score, severity or priority."""
+    assessed = scored_assessment(model, finding.id)
+    if assessed is not None:
+        return [_el("p", _el("strong", "CVSS v4")), *_scored_blocks(assessed, finding)]
+    cvss, priority = finding.cvss, finding.priority
+    if cvss.version != UNSCORED:
+        return [
+            _el("p", _el("strong", "CVSS v4")),
+            _el("p", "CVSS and priority ", _SCORE_NOT_SHOWN, "."),
+        ]
+    return [
         _el("p", _el("strong", "CVSS v4")),
         _table(
             [
@@ -490,6 +588,37 @@ def _finding_block(model: ReportModel, finding: FindingView) -> list[_Markup]:
                 ("Unknown inputs", _joined(priority.unknown_inputs)),
             ]
         ),
+    ]
+
+
+def _severity_shown(model: ReportModel, finding: FindingView) -> str:
+    if finding.cvss.version != UNSCORED:
+        assessed = scored_assessment(model, finding.id)
+        return "not shown" if assessed is None else assessed.severity
+    return "not assessed" if finding.severity is None else finding.severity
+
+
+def _finding_block(model: ReportModel, finding: FindingView) -> list[_Markup]:
+    return [
+        _el("h3", "Finding: ", finding.title),
+        _table(
+            [
+                ("Finding id", finding.id),
+                ("Asset id", finding.asset_id),
+                ("Status", _shown_status(model, finding)),
+                ("Severity", _severity_shown(model, finding)),
+                ("CWE", _or_unstated(finding.cwe)),
+                ("Taxonomy", _joined(finding.taxonomy)),
+                ("OWASP API", _or_unstated(finding.owasp_api)),
+                (
+                    "Source adapter",
+                    f"{finding.source_adapter.name} " f"{finding.source_adapter.version}",
+                ),
+                ("First seen", finding.first_seen.isoformat()),
+                ("Last seen", finding.last_seen.isoformat()),
+            ]
+        ),
+        *_score_blocks(model, finding),
     ]
 
 
@@ -616,6 +745,20 @@ def _outcome_lines(model: ReportModel) -> list[_Markup]:
     ]
 
 
+def _directives(model: ReportModel) -> list[_Markup]:
+    """Patch directives come from the priority band of a verified score only. They are not an
+    attack-path result: the top-fix line above still says that is not implemented."""
+    found = [
+        (assessed.band, finding)
+        for finding in _capped(model.findings, MAX_FINDINGS)
+        if (assessed := scored_assessment(model, finding.id)) is not None
+    ]
+    return [
+        _el("p", _el("strong", "Patch directive: "), directive(band), " Finding id: ", finding.id)
+        for band, finding in sorted(found, key=lambda item: item[0])
+    ]
+
+
 def render_report(model: ReportModel) -> str:
     if model.label != LABEL:
         raise ValueError("report model does not carry the Step 1 label")
@@ -633,6 +776,7 @@ def render_report(model: ReportModel) -> str:
                 _integrity_line(model),
                 _el("p", "Findings listed: ", len(model.findings)),
                 _el("p", "Top fixes: ", _NOT_IMPLEMENTED),
+                *_directives(model),
             ],
         ),
         (

@@ -13,6 +13,7 @@ from typing import Literal
 
 from vulnscope.models.schemas.finding import EvidenceView, FindingView
 from vulnscope.models.schemas.ledger import VerifyResponse
+from vulnscope.validate.context import AssetContext
 
 ReportOutcome = Literal["issue", "no_issue", "inconclusive", "denied", "revoked"]
 # What was checked (ADR-0014). It chooses fixed report wording; it is never stored.
@@ -79,3 +80,6 @@ class ReportModel:
     # ADR-0016, lab app only: "indicator", "not_run" or a reason code from the renderer's
     # closed set. None is reported as "no result recorded", never as a result.
     sql_result: str | None = None
+    # PS-08 slice 1, in memory only: the offline context the stored scores are checked against.
+    # None means no context was supplied, so a stored score cannot be verified or shown.
+    context: AssetContext | None = None

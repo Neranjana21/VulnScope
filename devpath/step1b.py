@@ -40,12 +40,31 @@ from vulnscope.ledger.postgres_backend import PostgresChainBackend
 from vulnscope.policy.ratelimit import InMemoryRateLimitStore
 from vulnscope.report.labels import status_label
 from vulnscope.report.model import ReportModel
-from vulnscope.report.render import render_report, sql_indicator_verified
+from vulnscope.report.render import render_report, scored_assessment, sql_indicator_verified
+from vulnscope.validate.context import MAX_CONTEXT_BYTES, AssetContext, ContextError, parse_context
 from vulnscope.validate.types import HEADER_NAMES
 
 DEFAULT_OUT = ".reports/step1b"  # git-ignored
 REPORT_FILE = "report.html"
+# ADR-0015: a synthetic, offline context fixture. A constant of this code: there is no option.
+CONTEXT_FIXTURE = Path(__file__).resolve().with_name("context_fixture.json")
 _COMPLETED = ("issue", "no_issue")
+
+
+def load_context(path: Path) -> AssetContext:
+    """Fail closed with a fixed code, before anything is sent: a missing, unreadable,
+    oversized, malformed or unknown-field fixture is refused and never defaulted."""
+    try:
+        with path.open("rb") as handle:
+            raw = handle.read(MAX_CONTEXT_BYTES + 1)
+    except FileNotFoundError:
+        raise ConfigRefused("context_missing") from None
+    except OSError:
+        raise ConfigRefused("context_unreadable") from None
+    try:
+        return parse_context(raw)
+    except ContextError as error:
+        raise ConfigRefused(error.code) from None
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -90,6 +109,19 @@ def _say_sql(model: ReportModel, result: RunOutcome | None) -> None:
         decision_seq=_joined(() if result is None else result.decision_seqs),
     )
     _say(exploitation="not_tested", target_identity="not_verified")
+    # A score is a result only if the report's own rule verifies it (ADR-0015).
+    assessed = scored_assessment(model, result.finding_id) if result and found else None
+    if assessed is not None:
+        _say(
+            step="score",
+            nomenclature=assessed.nomenclature,
+            base=assessed.base_score,
+            contextual=assessed.score,
+            severity=assessed.severity,
+            priority=assessed.band,
+            context_version=assessed.snapshot,
+            basis="offline_fixture_judgment",
+        )
     for item in model.evidence:
         if result is not None and item.finding_id == result.finding_id:
             _say(evidence_id=item.id, ledger_seq=item.ledger_seq)
@@ -98,6 +130,7 @@ def _say_sql(model: ReportModel, result: RunOutcome | None) -> None:
 async def _run(out: Path) -> int:
     settings = Settings()
     url = require_task_database(settings)  # before any engine or socket
+    context = load_context(CONTEXT_FIXTURE)  # also before any engine or socket
     engine = get_async_engine(url)  # SQL echo is off by default
     try:
         seeded = await seed_engagement(settings=settings, engine=engine, target=JUICE_SHOP)
@@ -114,9 +147,15 @@ async def _run(out: Path) -> int:
         result = await run_check(stub=JUICE_SHOP, rate_limit_store=limits, **ids)
         sql: RunOutcome | None = None
         if result.outcome in _COMPLETED:  # otherwise nothing more is sent
-            sql = await run_sql_check(stub=JUICE_SHOP, rate_limit_store=limits, **ids)
+            sql = await run_sql_check(
+                stub=JUICE_SHOP, rate_limit_store=limits, context=context, **ids
+            )
         model = await collect_report(
-            outcome=result.outcome, target_kind="lab_app", sql_result=_sql_result(sql), **ids
+            outcome=result.outcome,
+            target_kind="lab_app",
+            sql_result=_sql_result(sql),
+            context=context,
+            **ids,
         )
 
         _say(

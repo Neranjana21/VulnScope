@@ -55,15 +55,7 @@ from vulnscope.models.evidence import Evidence
 from vulnscope.models.finding import Finding
 from vulnscope.models.finding_state import can_transition
 from vulnscope.models.schemas.common import uuid7
-from vulnscope.models.schemas.finding import (
-    UNSCORED,
-    UNSCORED_UNKNOWN_INPUTS,
-    CvssInfo,
-    EvidenceView,
-    FindingView,
-    Priority,
-    SourceAdapter,
-)
+from vulnscope.models.schemas.finding import EvidenceView, FindingView, SourceAdapter
 from vulnscope.models.schemas.ledger import VerifyResponse
 from vulnscope.policy.clock import SystemClock
 from vulnscope.policy.ratelimit import InMemoryRateLimitStore, RateLimitStore
@@ -79,7 +71,9 @@ from vulnscope.report.model import (
     TargetKind,
 )
 from vulnscope.validate import sql_error
+from vulnscope.validate.context import AssetContext
 from vulnscope.validate.evidence import build_evidence
+from vulnscope.validate.scoring import ScoredFields, expected_fields
 from vulnscope.validate.security_headers import evaluate
 from vulnscope.validate.types import HeaderResponse, RedactedEvidence, SearchResponse
 
@@ -246,7 +240,12 @@ class _Run:
             return RunOutcome(outcome, seqs, None, decision.rule_id.value)
         return decision, response
 
-    async def record(self, decision: PolicyDecision, evidence: RedactedEvidence) -> RunOutcome:
+    async def record(
+        self,
+        decision: PolicyDecision,
+        evidence: RedactedEvidence,
+        scored: ScoredFields | None = None,
+    ) -> RunOutcome:
         return await _record_issue(
             engine=self.engine,
             backend=self.backend,
@@ -255,6 +254,7 @@ class _Run:
             decision=decision,
             evidence=evidence,
             check=self.check,
+            scored=scored,
         )
 
 
@@ -288,9 +288,13 @@ async def run_sql_check(
     org_id: str,
     stub: LabTarget,
     rate_limit_store: RateLimitStore | None = None,
+    context: AssetContext | None = None,
 ) -> RunOutcome:
     """ADR-0016: the control GET, then the probe GET only after a clean control. The
-    sender refuses any target but ``JUICE_SHOP``. ``detail`` is None only for ``issue``."""
+    sender refuses any target but ``JUICE_SHOP``. ``detail`` is None only for ``issue``.
+
+    ADR-0015: with a ``context`` the finding is written with a preliminary CVSS v4.0 score in
+    its existing columns; without one it stays unscored (ADR-0012)."""
     run = _Run(settings, engine, engagement_id, org_id, stub, SQL_CHECK, rate_limit_store)
     first = await run.attempt(SQL_CONTROL, ())
     if isinstance(first, RunOutcome):
@@ -310,7 +314,8 @@ async def run_sql_check(
     result = sql_error.evaluate(control, probe)
     if result.outcome != "issue":
         return RunOutcome(result.outcome, seqs, None, result.reason)
-    written = await run.record(decision, sql_error.build_evidence(result))
+    scored = expected_fields(context, sql_indicator=True)
+    written = await run.record(decision, sql_error.build_evidence(result), scored)
     return replace(written, decision_seqs=seqs)
 
 
@@ -323,8 +328,10 @@ async def _record_issue(
     decision: PolicyDecision,
     evidence: RedactedEvidence,
     check: Check,
+    scored: ScoredFields | None = None,
 ) -> RunOutcome:
     assert decision.ledger_seq is not None
+    fields = scored if scored is not None else expected_fields(None, sql_indicator=False)
     seqs = (decision.ledger_seq,)
     chain_id = f"engagement:{engagement_id}"
     adapter = SourceAdapter(name=check.adapter_name, version=check.adapter_version)
@@ -352,15 +359,10 @@ async def _record_issue(
             cwe=check.cwe,
             taxonomy=list(check.taxonomy),
             status="candidate",
-            severity=None,
+            severity=fields.severity,
             evidence_ids=[],
-            cvss=CvssInfo(version=UNSCORED, score=None, vector="", source="none", snapshot="none"),
-            priority=Priority(
-                band=UNSCORED,
-                reasons=[],
-                policy_version="none",
-                unknown_inputs=list(UNSCORED_UNKNOWN_INPUTS),
-            ),
+            cvss=fields.cvss,
+            priority=fields.priority,
             source_adapter=adapter,
             first_seen=now,
             last_seen=now,
@@ -562,6 +564,23 @@ def _reconcile(
     return tuple(problems)
 
 
+def _score_problems(
+    findings: list[Finding], context: AssetContext | None
+) -> tuple[IntegrityProblem, ...]:
+    """ADR-0015: stored severity, CVSS and priority against what code and the fixture give.
+    Only the SQL indicator, and only with a context, may be scored. The ledger does not hold
+    these fields, so this is not a ledger comparison."""
+    problems = []
+    for row in findings:
+        adapter = row.source_adapter
+        sql = isinstance(adapter, Mapping) and adapter.get("name") == SQL_CHECK.adapter_name
+        wanted = expected_fields(context, sql_indicator=sql)
+        stored = (row.cvss, row.priority, row.severity)
+        if stored != (wanted.cvss.model_dump(), wanted.priority.model_dump(), wanted.severity):
+            problems.append(IntegrityProblem("finding_score_differs", row.id))
+    return tuple(problems)
+
+
 async def _read_for_check(
     backend: PostgresChainBackend, chain_id: str, checked: VerifyResult
 ) -> tuple[list[LedgerEntry], tuple[str, ...]]:
@@ -601,6 +620,7 @@ async def collect_report(
     outcome: ReportOutcome,
     target_kind: TargetKind,
     sql_result: str | None = None,
+    context: AssetContext | None = None,
 ) -> ReportModel:
     check_config(settings, engine)
     backend = PostgresChainBackend(engine)
@@ -662,7 +682,11 @@ async def collect_report(
         findings=tuple(_finding_view(row) for row in findings),
         evidence=tuple(_evidence_view(row) for row in evidence),
         evidence_checks=checks,
-        integrity=IntegrityCheck(gaps, _reconcile(entries, findings, evidence, checks)),
+        integrity=IntegrityCheck(
+            gaps,
+            (*_reconcile(entries, findings, evidence, checks), *_score_problems(findings, context)),
+        ),
+        context=context,  # in memory only
         outcome=outcome,
         target_kind=target_kind,  # in memory only: it chooses the report wording
         sql_result=sql_result,  # in memory only; the renderer enforces a closed set
