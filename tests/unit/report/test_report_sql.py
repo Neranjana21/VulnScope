@@ -21,7 +21,7 @@ EXCERPT = (
 )
 PHRASE = "error-based sql injection indicator"
 NOT_SHOWN = "remediation not shown: evidence could not be verified"
-REPRODUCE = "How to reproduce: GET /rest/products/search?q='"
+REPRODUCE = "How to reproduce: GET /rest/products/search?q=')"
 CANARY = "canary-9b2c4d"
 
 
@@ -194,14 +194,18 @@ def test_an_indicator_result_without_a_finding_makes_no_claim() -> None:
         "lab isolation not verified",
         "Port 3000 cannot identify Juice Shop",
         "two fixed GET requests",
-        "one raw single quote",
-        "no other quote spelling",
+        "one fixed raw input",
+        "no other spelling",
         "cannot verify that whatever listens there is Juice Shop",
         "Exploitation was not tested",
         "64 KiB",
         "held in memory only and then dropped",
         "not securely erased",
-        "unverified against a real application",
+        "Observed once by the owner on 2026-12-09 against Juice Shop 20.4.0-SNAPSHOT",
+        "lone quote: 200 empty",
+        "500 with the signature",
+        "Other versions or apps may differ",
+        "not run by VulnScope itself",
         "Cookies and server banners are not examined",
         "SEC-6",
         "GR-SEC-9",
@@ -211,6 +215,20 @@ def test_the_sql_limits_are_stated(phrase: str) -> None:
     document = render_report(sql_model(findings=(), evidence=(), sql_result="not_run"))
     limits = _text(document).split("Limits of this assessment", 1)[1]
     assert phrase in limits
+
+
+def test_the_limits_no_longer_say_from_memory_or_unverified_route() -> None:
+    document = render_report(sql_model(findings=(), evidence=(), sql_result="not_run"))
+    limits = _text(document).split("Limits of this assessment", 1)[1]
+    for stale in ("from memory", "come from memory", "unverified against a real application"):
+        assert stale not in limits
+
+
+def test_the_reproduce_label_is_html_escaped_in_the_raw_document() -> None:
+    raw = render_report(sql_model())
+    assert "q=&#x27;)" in raw
+    assert "q=')" not in raw
+    assert "%27" not in raw
 
 
 def test_the_lab_limits_no_longer_claim_that_no_get_is_sent() -> None:

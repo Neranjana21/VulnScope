@@ -16,7 +16,7 @@ from vulnscope.policy.types import RuleId
 
 ORIGIN = "http://127.0.0.1:3000"
 CONTROL_URL = ORIGIN + "/rest/products/search?q=vsctl7f3a"
-PROBE_URL = ORIGIN + "/rest/products/search?q='"
+PROBE_URL = ORIGIN + "/rest/products/search?q=')"
 EXCERPT = (
     "control request status class: 2xx\n"
     "control signature: absent\n"

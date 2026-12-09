@@ -56,11 +56,14 @@ from vulnscope.validate.types import HEADER_NAMES, HeaderResponse, SearchRespons
 PINNED_HOST = "127.0.0.1"
 ADAPTER_PREFIX = "devpath.security_headers@1|job="
 SQL_ADAPTER_PREFIX = "devpath.sql_error@1|job="
-# The only GET paths that exist. Juice Shop's route is from memory and unverified.
+# The only GET paths that exist. The route was seen once by the owner (2026-12-09, Juice Shop
+# 20.4.0-SNAPSHOT, a manual curl, not a VulnScope run); other versions may differ.
 _SQL_CONTROL_PATH = "/rest/products/search?q=vsctl7f3a"
-# One RAW U+0027, never percent-encoded: the policy parser rejects any % in a target,
-# and the text decided, hashed in the ledger and sent must be the same bytes.
-_SQL_PROBE_PATH = "/rest/products/search?q='"
+# Two RAW characters, U+0027 then U+0029, never percent-encoded: the policy parser rejects
+# any % in a target, and the text decided, hashed in the ledger and sent must be the same
+# bytes. The owner's manual test sent them raw. A lone quote answered 200 with no error on
+# the observed version, so it is no longer accepted anywhere.
+_SQL_PROBE_PATH = "/rest/products/search?q=')"
 ORIGIN_URL_SQL_CONTROL = f"http://{PINNED_HOST}:{JUICE_SHOP_PORT}{_SQL_CONTROL_PATH}"
 ORIGIN_URL_SQL_PROBE = f"http://{PINNED_HOST}:{JUICE_SHOP_PORT}{_SQL_PROBE_PATH}"
 TOTAL_TIMEOUT_S = 5.0  # per request: connect, send and receive together

@@ -1,4 +1,4 @@
-"""One database error signature after a single quote (ADR-0016). Pure and read-only.
+"""One database error signature after one fixed probe input (ADR-0016). Pure and read-only.
 
 The input is two statuses and one boolean each: no response body reaches this package.
 An indicator needs BOTH a clean 200 control and a 5xx probe carrying the signature.

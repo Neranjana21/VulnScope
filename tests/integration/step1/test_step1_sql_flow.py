@@ -36,7 +36,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("body_data")]
 
 ORIGIN = "http://127.0.0.1:3000"
 CONTROL_LINE = b"GET /rest/products/search?q=vsctl7f3a HTTP/1.1"
-PROBE_LINE = b"GET /rest/products/search?q=' HTTP/1.1"
+PROBE_LINE = b"GET /rest/products/search?q=') HTTP/1.1"
 HEAD_LINE = b"HEAD / HTTP/1.1"
 EXCERPT = (
     "control request status class: 2xx\n"
@@ -499,7 +499,7 @@ def test_command_shows_the_indicator_and_leaks_nothing(
     ):
         assert needle in out, needle
     assert "http://" not in out and str(tmp_path) not in out
-    assert "q=%27" not in out and "q='" not in out
+    assert "q=%27" not in out and "q='" not in out and "q=&#x27;" not in out
     assert PHRASE in document.lower() and "MISMATCH" not in document
 
 

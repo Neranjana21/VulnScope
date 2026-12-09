@@ -136,10 +136,10 @@ _LAB_REPLACED: dict[str, str] = {
         "It checks five response headers with one HEAD request to the lab app on "
         "127.0.0.1:3000. The SQL error check, when it runs, adds up to two fixed GET requests "
         "to the same address: a control (/rest/products/search?q=vsctl7f3a) and, only after a "
-        "clean control, a probe (/rest/products/search?q=') with one raw single quote; no "
-        "other quote spelling is accepted by the sender. Together they are the two fixed GET "
-        "requests this code can send. It is meant only for a deliberately vulnerable lab app "
-        "that the operator runs locally."
+        "clean control, a probe (/rest/products/search?q=')) with one fixed raw input (a "
+        "single quote and a closing parenthesis); no other spelling is accepted by the "
+        "sender. Together they are the two fixed GET requests this code can send. It is "
+        "meant only for a deliberately vulnerable lab app that the operator runs locally."
     ),
     LIMITS[4]: (
         "Revoke is tested only in integration; neither command demonstrates it, and its "
@@ -204,9 +204,11 @@ _LAB_ADDED: tuple[str, ...] = (
     "A content-encoded, over-cap, cut-short or close-delimited body gives no result, and so "
     "do bytes seen after the declared end of a response (a best-effort check: bytes not yet "
     "read are not seen).",
-    "The route, the effect of the quote and the signature come from memory and are "
-    "unverified against a real application. That these GETs change no state is an "
-    "expectation, not something this check proves.",
+    "Observed once by the owner on 2026-12-09 against Juice Shop 20.4.0-SNAPSHOT (lone "
+    "quote: 200 empty; ') : 500 with the signature), by a manual request, not run by "
+    "VulnScope itself. Still one parameter, one input, one signature. Other versions or "
+    "apps may differ. That these GETs change no state is an expectation, not something "
+    "this check proves.",
     "For an SQL finding the report also requires, in the ledger, an allow decision for the "
     "fixed probe URL and an earlier one of the same run for the fixed control URL. The "
     "ledger does not record what either request was answered with; the verdict is covered "
@@ -267,9 +269,9 @@ _SQL_UNVERIFIED = "the result could not be verified against its evidence; nothin
 _SQL_NO_RESULT = "no result recorded for this report."
 _SQL_SEEN = (
     "Seen: the control request succeeded without a database error signature, and the "
-    "request with one quote got a server error carrying it. Exploitation was not tested, so "
-    "no data access or impact is shown. The check cannot identify Juice Shop: whatever "
-    "listened on 127.0.0.1:3000 answered."
+    "request with the fixed probe input got a server error carrying it. Exploitation was "
+    "not tested, so no data access or impact is shown. The check cannot identify Juice "
+    "Shop: whatever listened on 127.0.0.1:3000 answered."
 )
 _SQL_REMEDIATION = (
     "Use a parameterised query: keep the SQL text constant and pass user input only as bound "
@@ -277,7 +279,7 @@ _SQL_REMEDIATION = (
     "instead of database error details; hiding the error alone does not fix the query."
 )
 _SQL_REPRODUCE = (
-    "How to reproduce: GET /rest/products/search?q=' was sent to the lab app on "
+    "How to reproduce: GET /rest/products/search?q=') was sent to the lab app on "
     "127.0.0.1:3000, after the control GET /rest/products/search?q=vsctl7f3a; run "
     "devpath.step1b again with the same app listening."
 )

@@ -41,7 +41,7 @@ from vulnscope.policy.types import PolicyDecision, RuleId
 
 ORIGIN = "http://127.0.0.1:3000"
 CONTROL_PATH = "/rest/products/search?q=vsctl7f3a"
-PROBE_PATH = "/rest/products/search?q='"  # one raw U+0027; %27 is refused
+PROBE_PATH = "/rest/products/search?q=')"  # raw U+0027 and U+0029; any % is refused
 PATHS = {"HEAD_ROOT": "/", "SQL_CONTROL": CONTROL_PATH, "SQL_PROBE": PROBE_PATH}
 SQL_SHAPES = ("SQL_CONTROL", "SQL_PROBE")
 CAP = 64 * 1024
@@ -178,6 +178,22 @@ def _queries() -> dict[str, str]:
     """Every value but the two fixed ones. Look-alike quotes are built with ``chr``."""
     values = {
         "percent-quote": "%27",
+        "old-probe-lone-quote": "'",
+        "old-probe-percent-lone-quote": "%27",
+        "percent-quote-paren": "%27)",
+        "percent-quote-percent-paren": "%27%29",
+        "raw-quote-percent-paren": "'%29",
+        "quote-paren-encoded-comma": "')%2C",
+        "quote-paren-space": "') ",
+        "quote-paren-plus": "')+",
+        "quote-paren-comment": "')--",
+        "quote-paren-semicolon": "');",
+        "quote-paren-extra-param": "')&limit=1",
+        "quote-paren-fragment": "')#x",
+        "doubled-paren": "'))",
+        "paren-quote": ")'",
+        "fullwidth-paren": "'" + chr(0xFF09),
+        "paren-only": ")",
         "double-encoded-quote": "%2527",
         "triple-encoded-quote": "%252527",
         "bare-percent": "%",
@@ -258,7 +274,7 @@ async def test_a_query_variant_never_reaches_a_socket(
 
 @pytest.mark.parametrize(
     "target_text",
-    [CONTROL_PATH, "rest/products/search?q='", "127.0.0.1:3000" + PROBE_PATH, PROBE_PATH],
+    [CONTROL_PATH, "rest/products/search?q=')", "127.0.0.1:3000" + PROBE_PATH, PROBE_PATH],
 )
 async def test_a_target_that_is_not_an_absolute_url_is_refused(
     monkeypatch: pytest.MonkeyPatch, target_text: str
@@ -614,7 +630,7 @@ WIRE = {
         b"Accept-Encoding: identity\r\nConnection: close\r\n\r\n"
     ),
     "SQL_PROBE": (
-        b"GET /rest/products/search?q=' HTTP/1.1\r\nHost: 127.0.0.1:3000\r\n"
+        b"GET /rest/products/search?q=') HTTP/1.1\r\nHost: 127.0.0.1:3000\r\n"
         b"Accept-Encoding: identity\r\nConnection: close\r\n\r\n"
     ),
 }
@@ -649,8 +665,23 @@ async def test_the_url_rebuilt_from_the_wire_is_the_one_the_ledger_hashed(name: 
     assert hashlib.sha256(rebuilt).hexdigest() == entry["payload"]["action"]["target_sha256"]
     assert rebuilt == url(name).encode()
     if name == "SQL_PROBE":
-        assert sent_target == b"/rest/products/search?q='"
-        assert sent_target.count(b"'") == 1 and b"%" not in sent_target
+        assert sent_target == b"/rest/products/search?q=')"
+        assert sent_target.count(b"'") == 1 and sent_target.count(b")") == 1
+        assert b"%" not in sent_target
+
+
+def test_each_url_is_accepted_only_for_its_own_shape() -> None:
+    for text_name in PATHS:
+        for name in PATHS:
+            got = transport._refusal(forged(url(text_name)), 3000, shape(name))
+            assert (got is None) == (text_name == name)
+
+
+def test_the_old_lone_quote_probe_is_refused_for_every_shape() -> None:
+    for spelling, why in (("'", "target_not_exact"), ("%27", "target_unparseable")):
+        for name in PATHS:
+            got = transport._refusal(forged(ORIGIN + SEARCH + spelling), 3000, shape(name))
+            assert got == why
 
 
 def test_percent_27_is_refused_for_every_shape() -> None:

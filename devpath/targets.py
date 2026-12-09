@@ -33,4 +33,4 @@ class RequestShape:
 
 HEAD_ROOT: Final = RequestShape()  # HEAD / (both targets)
 SQL_CONTROL: Final = RequestShape()  # the harmless control GET (JUICE_SHOP only)
-SQL_PROBE: Final = RequestShape()  # the one-quote probe GET (JUICE_SHOP only)
+SQL_PROBE: Final = RequestShape()  # the one fixed probe GET (JUICE_SHOP only)
