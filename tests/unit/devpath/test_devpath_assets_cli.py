@@ -250,3 +250,99 @@ def test_cli_imports_no_transport_sender_or_network_module() -> None:
         assert not name.startswith("devpath.runner") and not name.startswith("devpath.step1")
         assert not name.startswith("devpath.targets") and not name.startswith("devpath.engagement")
         assert "SystemResolver" not in name
+
+
+def test_cli_leaves_an_existing_report_alone_when_validation_fails(
+    tmp_path: Path, no_socket: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from devpath.assets import REPORT_FILE, main
+
+    out = tmp_path / "typo"
+    out.mkdir()
+    (out / REPORT_FILE).write_text("not ours", encoding="utf-8")
+    code = main(["--scope", str(tmp_path / "missing.json"), "--out", str(out)])
+    assert code == 2
+    assert (out / REPORT_FILE).read_text(encoding="utf-8") == "not ours"
+    assert "refused=" in capsys.readouterr().out
+
+
+def test_cli_refuses_a_symlinked_out_directory(
+    tmp_path: Path, no_socket: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from devpath.assets import REPORT_FILE, main
+
+    f = _files(tmp_path)
+    real = tmp_path / "real"
+    real.mkdir()
+    (real / REPORT_FILE).write_text("keep", encoding="utf-8")
+    link = tmp_path / "linkdir"
+    link.symlink_to(real, target_is_directory=True)
+    for out in (link, link / "sub"):
+        code = main(["--scope", str(f["scope"]), "--ct", str(f["ct"]), "--out", str(out)])
+        assert code == 2
+    assert (real / REPORT_FILE).read_text(encoding="utf-8") == "keep"
+    assert not (real / "sub").exists()
+    assert "refused=out_symlink" in capsys.readouterr().out
+
+
+def test_cli_replaces_its_own_earlier_report_after_validation(
+    tmp_path: Path, no_socket: None
+) -> None:
+    from devpath.assets import REPORT_FILE, main
+
+    f = _files(tmp_path)
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / REPORT_FILE).write_text("old", encoding="utf-8")
+    assert main(["--scope", str(f["scope"]), "--ct", str(f["ct"]), "--out", str(out)]) == 0
+    assert "old" not in (out / REPORT_FILE).read_text(encoding="utf-8")
+
+
+def test_cli_refuses_a_scope_file_with_a_duplicate_key(
+    tmp_path: Path, no_socket: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from devpath.assets import main
+
+    f = _files(tmp_path)
+    scope = _write(
+        tmp_path,
+        "dup.json",
+        '{"engagement_id":"e","org_id":"o","allow":["corp.test"],'
+        '"deny":["secret.corp.test"],"deny":[]}',
+    )
+    code = main(["--scope", str(scope), "--ct", str(f["ct"]), "--out", str(tmp_path / "o")])
+    assert code == 2
+    assert "refused=scope_invalid" in capsys.readouterr().out
+    assert not (tmp_path / "o" / "assets.html").exists()
+
+
+def test_cli_refuses_a_host_overflow_across_files_with_a_fixed_code(
+    tmp_path: Path, no_socket: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from devpath.assets import main
+
+    f = _files(tmp_path)
+    paths = []
+    for n in range(2):
+        rows = [
+            {"name": f"h{n}-{i}.corp.test", "type": "A", "value": "198.51.100.7"}
+            for i in range(300)
+        ]
+        paths.append(str(_write(tmp_path, f"d{n}.json", rows)))
+    code = main(
+        [
+            "--scope",
+            str(f["scope"]),
+            "--dns",
+            paths[0],
+            "--dns",
+            paths[1],
+            "--out",
+            str(tmp_path / "o"),
+        ]
+    )
+    out = capsys.readouterr().out
+    assert code == 2
+    assert "refused=import_too_many_hosts" in out
+    assert "error=" not in out
+    assert not (tmp_path / "o" / "assets.html").exists()

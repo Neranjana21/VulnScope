@@ -88,10 +88,27 @@ def _string_list(value: object) -> tuple[str, ...]:
     return tuple(value)
 
 
+def _no_duplicate_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    keys = [key for key, _value in pairs]
+    if len(set(keys)) != len(keys):
+        raise _Refused("scope_invalid")
+    return dict(pairs)
+
+
+def _check_out_dir(out: Path) -> None:
+    """Refuse a symlink anywhere in the --out path, or a non-directory, before any write."""
+    probe = out.absolute()
+    for part in (probe, *probe.parents):
+        if part.is_symlink():
+            raise _Refused("out_symlink")
+    if probe.exists() and not probe.is_dir():
+        raise _Refused("out_not_directory")
+
+
 def _load_scope(path: str) -> EngagementPolicyView:
     try:
         data, _digest = read_import_file(path)
-        document = json.loads(data.decode("utf-8"))
+        document = json.loads(data.decode("utf-8"), object_pairs_hook=_no_duplicate_keys)
     except (ImportRejected, ValueError, RecursionError) as exc:
         raise _Refused("scope_unreadable") from exc
     if not isinstance(document, dict) or not set(document) <= _SCOPE_KEYS:
@@ -152,18 +169,27 @@ async def _run(args: argparse.Namespace, out: Path) -> int:
         txt_resolver = OfflineTxtResolver.from_results([fixture])
     elif args.challenge is not None:
         raise _Refused("challenge_without_fixture")
-    inventory = await build_inventory(
-        results,
-        engagement=view,
-        clock=SystemClock(),
-        chain_backend=InMemoryChainBackend(),
-        ledger_note=LEDGER_NOTE,
-        ownership_challenge=challenge,
-        txt_resolver=txt_resolver,
-    )
+    try:
+        inventory = await build_inventory(
+            results,
+            engagement=view,
+            clock=SystemClock(),
+            chain_backend=InMemoryChainBackend(),
+            ledger_note=LEDGER_NOTE,
+            ownership_challenge=challenge,
+            txt_resolver=txt_resolver,
+        )
+    except ImportRejected as exc:  # a cap reached across files: same fixed refusal as one file
+        raise _Refused(f"import_{exc.code}") from exc
     document = render_assets_document(inventory)
+    # Everything is validated and rendered: only now may anything on disk change.
+    _check_out_dir(out)
     out.mkdir(parents=True, exist_ok=True)
-    # "x": create only. A file or symlink that appeared since the start is not written to.
+    _check_out_dir(out)
+    # An earlier report must never read as this run's result. unlink removes a symlink at the
+    # file itself, never what it points to.
+    (out / REPORT_FILE).unlink(missing_ok=True)
+    # "x": create only. A file or symlink that appeared since is not written to.
     with (out / REPORT_FILE).open("x", encoding="utf-8") as report:
         report.write(document)
     counts: dict[str, int] = {}
@@ -188,9 +214,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     print(BANNER)
     out = Path(args.out)
     try:
-        # Before anything can fail: an earlier report must never read as this run's result.
-        # unlink removes a symlink itself, never what it points to.
-        (out / REPORT_FILE).unlink(missing_ok=True)
+        _check_out_dir(out)
         code = asyncio.run(_run(args, out))
     except _Refused as refusal:
         _say(refused=refusal.code)

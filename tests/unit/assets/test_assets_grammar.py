@@ -41,8 +41,8 @@ BAD = [
     "ｗｗｗ.corp.test",  # fullwidth letters
     "www。corp.test",  # ideographic full stop
     "www․corp.test",  # one dot leader
-    "w​ww.corp.test",  # zero width space
-    "www.corp.test‮",  # bidi override
+    "w\u200bww.corp.test",  # zero width space
+    "www.corp.test\u202e",  # bidi override
     "bücher.test",  # raw IDN: only punycode is accepted
     "-a.corp.test",
     "a-.corp.test",

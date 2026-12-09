@@ -120,9 +120,9 @@ def test_hostile_text_in_every_field_is_escaped() -> None:
 
 
 def test_control_bidi_and_oversized_values_are_neutralised() -> None:
-    nasty = "a‮b\x00c\ud800d" + "z" * 10_000
+    nasty = "a\u202eb\x00c\ud800d" + "z" * 10_000
     document = render_assets_section(_inv(_row(host=nasty)))
-    assert "‮" not in document and "\x00" not in document
+    assert "\u202e" not in document and "\x00" not in document
     assert "[truncated]" in document
 
 
