@@ -161,10 +161,12 @@ def directive(band: str) -> str:
     if band not in _WHEN:
         raise ValueError("no directive for this band")
     return (
-        f"{band} ({_WHEN[band]}): replace SQL built from user input behind the search route "
-        "(GET /rest/products/search, parameter q) with a parameterised query, return a generic "
-        "error instead of database error text, then run the check again. The priority comes "
-        "from fixed rules over an offline fixture, not from CVSS alone."
+        f"{band} ({_WHEN[band]}): an SQL error indicator was observed on the search route "
+        "(GET /rest/products/search, parameter q). An SQL cause is likely but unproven, and "
+        "exploitation was not tested. Review the code behind this route; if it builds SQL "
+        "from user input, use a parameterised query, return a generic error instead of "
+        "database error text, then run the check again. The priority comes from fixed rules "
+        "over an offline fixture, not from CVSS alone."
     )
 
 

@@ -211,3 +211,11 @@ def test_a_fixture_from_json_scores_the_same() -> None:
         b'"modified_base_metrics":{"MAV":"N"},"exposure":"internet","asset_criticality":"high"}'
     )
     assert scoring.assess(parsed) == scoring.assess(FULL)
+
+
+@pytest.mark.parametrize("band", ["P1", "P2", "P3", "P4"])
+def test_the_directive_states_the_observation_and_not_the_cause_as_fact(band: str) -> None:
+    text = scoring.directive(band)
+    assert "SQL error indicator was observed" in text
+    assert "likely" in text and "unproven" in text and "exploitation was not tested" in text
+    assert "replace SQL built from user input" not in text
