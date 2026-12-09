@@ -85,11 +85,11 @@ def test_a_bad_fixture_stops_the_command_before_any_engine_or_report(
     monkeypatch.setattr(step1b, "CONTEXT_FIXTURE", bad)
     out = tmp_path / "out"
     out.mkdir()
-    (out / "report.html").write_text("report of an earlier run", encoding="utf-8")
     code, text = _run(out, capsys)
     assert code == 2
     assert text.splitlines()[1].startswith("refused=context_")
-    assert not (out / "report.html").exists()
+    assert "report_written=false" in text
+    assert list(out.iterdir()) == []
     assert "score" not in text.lower() and "cvss" not in text.lower()
 
 

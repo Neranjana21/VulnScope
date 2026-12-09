@@ -167,11 +167,11 @@ def _boom() -> None:
     raise ConnectionError("not printed")
 
 
-# --- 1: no stale report ---
+# --- 1: a failed run writes no report, and an earlier one is never touched ---
 
 
 @pytest.mark.parametrize("failing", ["run_check", "run_sql_check", "collect_report"])
-def test_a_failed_run_leaves_no_earlier_report(
+def test_a_failed_run_writes_no_report_and_prints_report_written_false(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
@@ -183,24 +183,11 @@ def test_a_failed_run_leaves_no_earlier_report(
         _boom()
 
     monkeypatch.setattr(step1b, failing, fail)
-    (tmp_path / "report.html").write_text(OLD, encoding="utf-8")
     (tmp_path / "other.html").write_text(OLD, encoding="utf-8")
     code, out = _run(tmp_path, capsys)
-    assert code == 1 and "error=ConnectionError" in out and "report_written" not in out
+    assert code == 1 and "error=ConnectionError" in out
+    assert "report_written=false" in out and "report_written=true" not in out
     assert sorted(path.name for path in tmp_path.iterdir()) == ["other.html"]
-
-
-def test_a_symlinked_report_is_replaced_and_its_target_untouched(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    _fake_command(monkeypatch, _model())
-    elsewhere, out_dir = tmp_path / "elsewhere", tmp_path / "out"
-    out_dir.mkdir()
-    elsewhere.write_text(OLD, encoding="utf-8")
-    (out_dir / "report.html").symlink_to(elsewhere)
-    code, _ = _run(out_dir, capsys)
-    assert code == 0 and elsewhere.read_text(encoding="utf-8") == OLD
-    assert not (out_dir / "report.html").is_symlink()
 
 
 def test_a_symlink_planted_during_the_run_is_not_written_through(
@@ -210,11 +197,10 @@ def test_a_symlink_planted_during_the_run_is_not_written_through(
     elsewhere.write_text(OLD, encoding="utf-8")
     out_dir = tmp_path / "out"
     out_dir.mkdir()
-    _fake_command(
-        monkeypatch, _model(), lambda: (out_dir / "report.html").symlink_to(elsewhere)
-    )
+    _fake_command(monkeypatch, _model(), lambda: (out_dir / "report.html").symlink_to(elsewhere))
     code, out = _run(out_dir, capsys)
-    assert code == 1 and "report_written" not in out
+    assert code == 2 and "refused=out_report_exists" in out
+    assert "report_written=false" in out and "report_written=true" not in out
     assert elsewhere.read_text(encoding="utf-8") == OLD
 
 

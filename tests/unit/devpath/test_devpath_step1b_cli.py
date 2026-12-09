@@ -39,7 +39,7 @@ def test_target_like_arguments_are_rejected_without_being_echoed(
 ) -> None:
     assert command().main(argv) == 2
     out = capsys.readouterr()
-    assert (out.out, out.err) == ("usage_error=true\n", "")
+    assert (out.out, out.err) == ("usage_error=true\nreport_written=false\n", "")
 
 
 @pytest.mark.parametrize(
@@ -71,7 +71,7 @@ def test_config_refusals_happen_before_anything_else(
         monkeypatch.setattr(command(), attribute, untouched)
     assert command().main([]) == 2
     out = capsys.readouterr()
-    assert (out.out, out.err) == (f"{LABEL}\nrefused={code}\n", "")
+    assert (out.out, out.err) == (f"{LABEL}\nrefused={code}\nreport_written=false\n", "")
 
 
 def test_unexpected_errors_print_only_the_class_name(
@@ -83,4 +83,4 @@ def test_unexpected_errors_print_only_the_class_name(
     monkeypatch.setattr(command(), "Settings", explode)
     assert command().main([]) == 1
     out = capsys.readouterr()
-    assert (out.out, out.err) == (f"{LABEL}\nerror=RuntimeError\n", "")
+    assert (out.out, out.err) == (f"{LABEL}\nerror=RuntimeError\nreport_written=false\n", "")
