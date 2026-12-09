@@ -200,7 +200,10 @@ def test_unscored_finding_shows_no_number_or_severity() -> None:
     assert "None" not in section
 
 
-def test_scored_finding_shows_score_and_priority_separately() -> None:
+def test_a_scored_finding_that_cannot_be_verified_shows_no_score_or_priority() -> None:
+    """PS-08 slice 1 (ADR-0015) replaced "shows what is stored": a score or priority is a
+    result only if it verifies against the evidence and the context fixture. The verified
+    display (base beside contextual, priority apart) is tested in test_report_scoring."""
     base = make_model()
     scored = base.findings[0].model_copy(
         update={
@@ -210,8 +213,10 @@ def test_scored_finding_shows_score_and_priority_separately() -> None:
         }
     )
     text = _text(render_report(dataclasses.replace(base, findings=(scored,))))
-    for expected in ("5.3", "medium", "why"):
-        assert expected in text
+    section = text.split(HEADINGS[3], 1)[1].split(HEADINGS[4], 1)[0]
+    for hidden in ("5.3", "medium", "why", "Band"):
+        assert hidden not in section
+    assert "not shown" in section
 
 
 def test_policy_decisions_and_ledger_result_are_shown() -> None:
