@@ -41,3 +41,11 @@ We want a first asset inventory without discovery. Operators already hold files 
 - A new ledger kind or payload field for imports: needs a contract change, not approved.
 - A table for assets: needs migration 0002, blocked.
 - defusedxml: a new dependency, only if the stdlib route proved inadequate.
+
+## Owner decision (2026-12-09)
+Recording import scope checks with kind=dns is ACCEPTED for the development spike (decided 2026-12-09). No DNS lookup takes place; the import.* adapter prefix is the only marker that an entry is an offline scope question about an imported name.
+
+## Backlog and follow-ups (none of these is done)
+1. Not done: keep import entries out of a scanned engagement's chain, or filter them by adapter prefix.
+2. Not done: stop using `job=` for a file-hash prefix in the import adapter name.
+3. Not done: add a test that the report and reconciliation ignore `import.*` entries.
