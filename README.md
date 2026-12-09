@@ -121,6 +121,18 @@ PYTHONPATH=src:. python scripts/with_task_db.py --mode task --task s --lock-wait
 
 This command has not been run against a real lab app. It exits 0 when both checks complete (`issue` or `no_issue`) and the ledger and report checks are ok; 1 for anything else, such as nothing listening (`connection_error`, no finding), a redirect or an unusable response; 2 on a usage error or configuration refusal. If the header check does not complete, the SQL check is not run.
 
+## Offline asset imports (development spike)
+
+**OFFLINE ASSET IMPORT: nothing is sent, nothing is resolved; development spike, not the security boundary** ([ADR-0017](docs/adr/0017-offline-asset-imports.md), [ADR-0018](docs/adr/0018-simulated-ownership-check.md)).
+
+`python -m devpath.assets --scope scope.json --ct ct.json --dns dns.json --nmap scan.xml --out .reports/assets` reads files you saved earlier (a CT log JSON export, DNS record JSON, Nmap XML) and writes `assets.html`. It never runs Nmap, resolves a name or opens a socket, and it has no target or port option. Each distinct host gets a scope label (`in-scope`, `excluded`, `denied`, `unknown`) from one recorded decision through the existing policy function; a label is not permission to act and imported hosts never widen scope. Provenance is "imported". Synthetic examples only (`.test` names and documentation address ranges).
+
+- `scope.json` holds `engagement_id`, `org_id`, `allow`, `deny` and optionally `expected_ip_ranges`.
+- `--ownership-fixture` plus optional `--challenge` runs a **SIMULATED** TXT challenge match against an offline fixture. It proves nothing and changes no label; authorization remains self-attested.
+- Nmap XML containing a DOCTYPE or entity is refused. Real Nmap output usually starts with a DOCTYPE line (unverified), so remove it first.
+- The command records decisions in an in-memory ledger for that run only.
+- The inventory is only what the files said, possibly stale; nothing was discovered or probed.
+
 ## What this does not prove (development spike)
 **Step 1 is a development spike. It is NOT the security boundary, NOT a Slice 1 result and NOT a Slice 1 pre-gate pass.** That pre-gate has been neither run nor passed, its blockers remain open, and the preceding Slice 0 is not closed by this work. `devpath/` is to be deleted when Step 2 lands (ADR-0013). It is a temporary exception to the target design: it opens a socket without a gateway, only to `127.0.0.1`, to its own stub or (ADR-0014) port 3000. The points below were written for the Step 1 demo; they apply to Step 1b too, except where they say only the stub is contacted or describe only the header check. The two GETs and the body reading of ADR-0016 exist only in Step 1b.
 
