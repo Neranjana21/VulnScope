@@ -16,6 +16,7 @@ from collections.abc import Iterable, Sequence
 
 from vulnscope.models.schemas.finding import UNSCORED, EvidenceView, FindingView
 from vulnscope.policy.types import RuleId
+from vulnscope.report.assets_section import render_assets_section
 from vulnscope.report.labels import SQL_ADAPTER, status_label
 from vulnscope.report.model import ReportModel, TargetKind
 from vulnscope.validate.scoring import (
@@ -785,7 +786,9 @@ def render_report(model: ReportModel) -> str:
         ),
         (
             "3 Assets and lifecycle",
-            [_el("p", _NOT_IMPLEMENTED, " There is no asset inventory or lifecycle.")],
+            [_Markup(render_assets_section(model.inventory))]
+            if model.inventory is not None
+            else [_el("p", _NOT_IMPLEMENTED, " There is no asset inventory or lifecycle.")],
         ),
         (
             "4 Findings (status, evidence, CVSS v4, priority with reasons and unknown inputs)",

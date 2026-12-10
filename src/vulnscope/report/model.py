@@ -11,6 +11,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Literal
 
+from vulnscope.assets.model import Inventory
 from vulnscope.models.schemas.finding import EvidenceView, FindingView
 from vulnscope.models.schemas.ledger import VerifyResponse
 from vulnscope.validate.context import AssetContext
@@ -83,3 +84,5 @@ class ReportModel:
     # PS-08 slice 1, in memory only: the offline context the stored scores are checked against.
     # None means no context was supplied, so a stored score cannot be verified or shown.
     context: AssetContext | None = None
+    # PS-08, optional: the derived asset inventory from offline imports (ADR-0017).
+    inventory: Inventory | None = None
