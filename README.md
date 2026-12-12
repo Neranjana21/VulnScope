@@ -24,6 +24,7 @@ The design is enterprise-grade in ambition; the implementation grows slice by sl
 | One response-header check, one SQL error indicator check and an HTML report | Development spike only (ADR-0012, ADR-0013, ADR-0014, ADR-0016) |
 | Egress gateway, workers, broker, job tokens, isolation | Planned (ADR-0002) |
 | Tool adapters, discovery, further validators | Planned |
+| Exposed-files and listing indicator (HEAD only, own command) | Development spike only, test-stub positives only (ADR-0019) |
 | Contextual CVSS v4.0 score and separate priority for the SQL indicator only | Development spike, preliminary (ADR-0015) |
 | Attack graph, fix generation, retest, web UI, PDF report | Planned |
 
@@ -121,6 +122,16 @@ PYTHONPATH=src:. python scripts/with_task_db.py --mode task --task s --lock-wait
 
 This command has not been run against a real lab app. It exits 0 when both checks complete (`issue` or `no_issue`) and the ledger and report checks are ok; 1 for anything else, such as nothing listening (`connection_error`, no finding), a redirect or an unusable response; 2 on a usage error or configuration refusal. If the header check does not complete, the SQL check is not run.
 
+### Exposed-files and listing indicator (its own run)
+A third check, [ADR-0019](docs/adr/0019-exposed-files-indicator.md), is a **separate command with its own rate-limit store and its own `--out` folder**. `devpath.step1b` does not call it, because the policy burst is 5 requests per run (the store resets per run, BL-S1-F4), and the three default requests plus these four in one store are refused from request 6:
+
+```bash
+PYTHONPATH=src:. python scripts/with_task_db.py --mode task --task s --lock-wait 120 -- \
+  env VULNSCOPE_ENABLE_LAB=1 python -m devpath.exposed --out .reports/exposed
+```
+
+It sends four `HEAD` requests to `127.0.0.1:3000` and no others (an unknown path first, then `/.git/HEAD`, `/.env` and `/ftp/`), each after its own recorded decision. **Only the status and one media class of each response are used; no body, length or header value is read or stored, and file contents are never retrieved.** A path is an indicator only if it answers 200 distinctly from the unknown path (and, for the two dotfiles, is not HTML); the report and command word it *indicated (path responds distinctly; contents not retrieved)*, never "confirmed". It is unscored. **A real Juice Shop is expected to give a negative or inconclusive result:** the owner's one hand check (20.4.0-SNAPSHOT, `HEAD`) found three paths answering 200 `text/html` with length 9984 and `/ftp/` answering 200 `text/html` with length 11323, which the check treats as `same_as_fallback` / `indistinguishable_from_fallback`. **No positive on a real lab exists:** the positive path is shown only by tests against a stub that the test process binds. This check has not been run against a real lab app. Exit codes are as for `devpath.step1b`.
+
 ## Offline asset imports (development spike)
 
 **OFFLINE ASSET IMPORT: nothing is sent, nothing is resolved; development spike, not the security boundary** ([ADR-0017](docs/adr/0017-offline-asset-imports.md), [ADR-0018](docs/adr/0018-simulated-ownership-check.md)).
@@ -164,7 +175,7 @@ This command has not been run against a real lab app. It exits 0 when both check
 - **F2, fixed with limits:** the report now compares ledger and rows in both directions, shows a report-level mismatch, and says "check incomplete" when it cannot read enough of the ledger. Evidence hash, identifiers, policy version, adapter and finding status are compared with the ledger. Evidence kind, expected and observed text, the finding title and CWE are compared with fixed values in the code, chosen per check by the adapter name in the ledger, because the ledger does not record them. For the SQL check the ledger must also hold the allow decisions for the fixed control and probe URLs. Severity, CVSS and priority are compared with the code and the offline context fixture, not with the ledger (ADR-0015). Asset ID, taxonomy, identity label, timestamps and other unlisted fields are not compared. Deletion is detected, not prevented. Rows and ledger are read separately, so a report made during a run can show a false mismatch.
 - **Edited score fields:** editing the severity of an unscored finding stops report generation with a validation error instead of showing a mismatch; the code suggests some CVSS or priority edits do the same.
 - **F3:** only the database name is checked, not the database host.
-- **F4:** each command run gets a new rate-limit store, so the request rate limit does not apply across command runs. Within one `devpath.step1b` run, its three requests share one store.
+- **F4:** each command run gets a new rate-limit store, so the request rate limit does not apply across command runs. Within one `devpath.step1b` run, its three requests share one store. The exposed-files check (ADR-0019) is therefore its own command with its own store; this slice does not change the per-run limit.
 - **F5:** ADR-0013 does not mention that a caller can inject a fake ledger or engagement view.
 - **F6:** window-expiry coverage is thin. No committed real-database test covers window expiry, or a failed or timed-out re-read, before sending.
 - **F7:** the invisible-character source guard does not cover `docs/` or `scripts/` (nor migrations or the project file).
