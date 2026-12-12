@@ -14,7 +14,8 @@ An earlier ``report.html`` is never removed or replaced. ``--out`` is checked be
 else: if it already holds ``report.html`` (a file, symlink or anything else), is or lies
 below a symlink, is not a directory or cannot be created, the command refuses with exit 2,
 ``refused=<code>``, ``report_written=false`` and a note to choose a new ``--out``. The
-report is created exclusively, never through a symlink. Every failure prints
+report is created exclusively, never through a symlink. ADR-0020: report.json (the same
+model as JSON) is written with it, both files or neither, under the same rules. Every failure prints
 ``report_written=false``; success prints ``report_written=true``.
 
 Exit codes: 0 if both checks completed (issue or no issue) with the ledger and report

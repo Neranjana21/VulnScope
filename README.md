@@ -144,6 +144,15 @@ It sends four `HEAD` requests to `127.0.0.1:3000` and no others (an unknown path
 - The command records decisions in an in-memory ledger for that run only.
 - The inventory is only what the files said, possibly stale; nothing was discovered or probed.
 
+## JSON report (development spike)
+
+[ADR-0020](docs/adr/0020-json-report.md). `devpath.step1b` and `devpath.exposed` write `report.json` next to `report.html` in the same `--out` folder; `devpath.assets` writes `assets.json` next to `assets.html`. The JSON is a second rendering of the same report model, not a separate source of truth and not a new data source.
+
+- It has a top-level integer `schema_version` (currently `1`) and a fixed, documented set of top-level keys. Keys are sorted, the text is ASCII with `\u` escapes, and the same model always gives identical bytes (no timestamp beyond those the model carries; a trailing newline).
+- Each finding has one displayed `status_label`, chosen by adapter name exactly as in the HTML: an SQL or exposed-files finding is "indicated ...", never "confirmed". The stored status is not a field. A score (base and contextual) appears only when the report's own verification passes; otherwise `score.state` says it is not shown. Ownership is marked simulated, imports are marked "imported, not validated", and the limits text is carried. Ledger verification is carried as `ledger_verification`.
+- Nothing the HTML hides is written: no body, header value, length or environment value. It is built by a closed whitelist, so a field added to the model later is not emitted unless someone adds it.
+- Both files or neither. `--out` is refused (exit 2, `report_written=false`) if it holds `report.html` or `report.json` (any kind of entry), is or lies below a symlink, or is not a directory. Files are created exclusively. If the second file cannot be created, the first, which this run just made, is removed. The JSON is checked in memory against the model and the HTML before anything is written, and read back afterwards; a failure removes the pair this run made and prints `refused=report_json_check_failed`. The assets command keeps its older rule: it replaces its own earlier `assets.html` after validation, and now its `assets.json` with it.
+
 ## What this does not prove (development spike)
 **Step 1 is a development spike. It is NOT the security boundary, NOT a Slice 1 result and NOT a Slice 1 pre-gate pass.** That pre-gate has been neither run nor passed, its blockers remain open, and the preceding Slice 0 is not closed by this work. `devpath/` is to be deleted when Step 2 lands (ADR-0013). It is a temporary exception to the target design: it opens a socket without a gateway, only to `127.0.0.1`, to its own stub or (ADR-0014) port 3000. The points below were written for the Step 1 demo; they apply to Step 1b too, except where they say only the stub is contacted or describe only the header check. The two GETs and the body reading of ADR-0016 exist only in Step 1b.
 
