@@ -250,6 +250,7 @@ _SQL_NOT_INDICATED: frozenset[str] = frozenset(
         "body_too_large",
         "body_length_unknown",
         "content_encoded",
+        "headers_ambiguous",
         "revoked_before_send",
         "window_closed_before_send",
         "recheck_failed",
