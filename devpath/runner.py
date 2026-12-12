@@ -104,6 +104,8 @@ class RunOutcome:
     decision_seqs: tuple[int, ...]
     finding_id: str | None
     detail: str | None = None  # closed vocabulary: a rule id or a fixed reason code
+    # Exposed-files run only: (path name, result code) pairs of a closed set, in memory only.
+    paths: tuple[tuple[str, str], ...] = ()
 
 
 Response = HeaderResponse | SearchResponse | ProbeResponse
@@ -385,11 +387,15 @@ async def run_exposed_check(
         seqs = (*seqs, decision.ledger_seq)
         answers[name], decisions[name] = response, decision
     result = exposed_files.evaluate(control, answers)
+    shown = tuple(
+        (item.name, "indicated" if item.outcome == "issue" else str(item.reason))
+        for item in result.paths
+    )
     if result.outcome != "issue":
-        return RunOutcome(result.outcome, seqs, None, result.reason)
+        return RunOutcome(result.outcome, seqs, None, result.reason, shown)
     linked = next(decisions[item.name] for item in result.paths if item.outcome == "issue")
     written = await run.record(linked, exposed_files.build_evidence(result))
-    return replace(written, decision_seqs=seqs)
+    return replace(written, decision_seqs=seqs, paths=shown)
 
 
 async def _record_issue(
