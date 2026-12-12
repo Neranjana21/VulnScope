@@ -124,6 +124,13 @@ def test_step1b_refuses_an_existing_report_file_and_writes_neither(
     existing: str,
 ) -> None:
     _fake_command(monkeypatch, _model())
+
+    def untouched(*args: object, **kwargs: object) -> object:
+        raise AssertionError("used despite an --out refusal")
+
+    # The refusal comes before any engine, seed or request, whichever file is in the way.
+    for name in ("get_async_engine", "seed_engagement", "run_check", "run_sql_check"):
+        monkeypatch.setattr(step1b, name, untouched)
     (tmp_path / existing).write_bytes(OLD.encode())
     code, out = _run(tmp_path, capsys)
     assert code == 2 and "refused=out_report_exists" in out
