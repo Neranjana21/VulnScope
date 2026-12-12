@@ -3,9 +3,10 @@
 The input per request is a status and one media class from a closed set: no header value,
 length or body reaches this package. A path is an indicator only if it answered 200, that
 answer is distinct from the answer to a control request for an unknown path, and (for the
-two dotfile paths) it is not an HTML page. Anything else is "not indicated" or
-"inconclusive" with a reason from a closed set. It never claims the application is safe,
-and it never says the contents were read: they were not retrieved.
+two dotfile paths) it is not an HTML page and its media class is a recognised one (a
+missing or unknown Content-Type is inconclusive, never an indicator). Anything else is
+"not indicated" or "inconclusive" with a reason from a closed set. It never claims the
+application is safe, and it never says the contents were read: they were not retrieved.
 """
 
 from __future__ import annotations
@@ -32,6 +33,7 @@ PathReason = Literal[
     "same_as_fallback",
     "indistinguishable_from_fallback",
     "html_not_a_file",
+    "media_type_unrecognised",
 ]
 PATH_REASONS: tuple[PathReason, ...] = get_args(PathReason)
 ExposedReason = Literal[
@@ -44,11 +46,16 @@ ExposedReason = Literal[
     "same_as_fallback",
     "indistinguishable_from_fallback",
     "html_not_a_file",
+    "media_type_unrecognised",
     "control_unusable",
 ]
 RUN_REASONS: tuple[ExposedReason, ...] = get_args(ExposedReason)
 
 _NO_ISSUE: Final = frozenset({"access_denied", "not_found", "same_as_fallback", "html_not_a_file"})
+# Fail closed: a 200 is an indicator only if its media class is a recognised one that differs
+# from the control. A missing or unrecognised Content-Type is never enough on its own.
+_FILE_MEDIA: Final = frozenset({"plain", "octet", "json"})
+_LISTING_MEDIA: Final = frozenset({"html", "plain", "octet", "json"})
 _MEDIA: Final = frozenset(get_args(MediaType))
 _INDICATED: Final = "indicated"
 _REJECTED: Final = "check result is outside the closed vocabulary"
@@ -118,6 +125,9 @@ def classify_path(name: PathName, control: ProbeResponse, response: ProbeRespons
         return PathResult(name, "no_issue", "same_as_fallback")
     if name != "ftp" and response.media == "html":
         return PathResult(name, "no_issue", "html_not_a_file")
+    recognised = _LISTING_MEDIA if name == "ftp" else _FILE_MEDIA
+    if response.media not in recognised:
+        return PathResult(name, "inconclusive", "media_type_unrecognised")
     return PathResult(name, "issue", None)
 
 

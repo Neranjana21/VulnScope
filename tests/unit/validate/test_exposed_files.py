@@ -30,6 +30,7 @@ def test_the_response_repr_holds_only_the_status_and_the_media_class() -> None:
     assert repr(r(200, "plain")) == "ProbeResponse(status=200, media='plain')"
 
 
+UNREC = ("inconclusive", "media_type_unrecognised")
 # (path, control, response) -> (outcome, reason)
 TABLE = {
     "redirect": ("git_head", r(404), r(302), ("inconclusive", "redirect_not_followed")),
@@ -50,7 +51,24 @@ TABLE = {
     "git-plain": ("git_head", r(404), r(200, "plain"), ("issue", None)),
     "env-plain": ("env", r(404), r(200, "plain"), ("issue", None)),
     "env-octet": ("env", r(404), r(200, "octet"), ("issue", None)),
-    "env-absent": ("env", r(404), r(200, "absent"), ("issue", None)),
+    "env-absent": ("env", r(404), r(200, "absent"), UNREC),
+    "git-absent": ("git_head", r(404), r(200, "absent"), UNREC),
+    "env-other": ("env", r(404), r(200, "other"), UNREC),
+    "git-other": ("git_head", r(404), r(200, "other"), UNREC),
+    "git-json": ("git_head", r(404), r(200, "json"), ("issue", None)),
+    "ftp-absent": ("ftp", r(404), r(200, "absent"), UNREC),
+    "ftp-other": ("ftp", r(404), r(200, "other"), UNREC),
+    "ftp-plain-vs-404": ("ftp", r(404), r(200, "plain"), ("issue", None)),
+    "env-absent-vs-200-html": (
+        "env", r(200, "html"), r(200, "absent"), UNREC,
+    ),
+    "ftp-other-vs-200-html": (
+        "ftp", r(200, "html"), r(200, "other"), UNREC,
+    ),
+    "ftp-other-same": (
+        "ftp", r(200, "other"), r(200, "other"),
+        ("inconclusive", "indistinguishable_from_fallback"),
+    ),
     "git-html-vs-404": ("git_head", r(404), r(200, "html"), ("no_issue", "html_not_a_file")),
     "env-html-vs-404": ("env", r(404), r(200, "html"), ("no_issue", "html_not_a_file")),
     "ftp-html-vs-404": ("ftp", r(404), r(200, "html"), ("issue", None)),
@@ -243,5 +261,6 @@ def test_the_run_reason_vocabulary_is_closed() -> None:
         "same_as_fallback",
         "indistinguishable_from_fallback",
         "html_not_a_file",
+        "media_type_unrecognised",
     }
     assert "control_unusable" in ef.RUN_REASONS

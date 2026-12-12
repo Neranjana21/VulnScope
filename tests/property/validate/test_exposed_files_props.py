@@ -12,7 +12,7 @@ from vulnscope.validate import exposed_files as ef
 from vulnscope.validate.types import MediaType, ProbeResponse
 
 media = st.sampled_from(get_args(MediaType))
-statuses = st.integers(min_value=100, max_value=599)
+statuses = st.one_of(st.just(200), st.integers(min_value=100, max_value=599))
 responses = st.builds(ProbeResponse, status=statuses, media=media)
 usable_controls = st.one_of(
     st.builds(ProbeResponse, status=st.sampled_from([200, 404, 410]), media=media)
@@ -43,8 +43,10 @@ def test_never_indicated_for_a_non_200_or_for_the_control_twin(
     if got.outcome == "issue":
         assert response.status == 200
         assert not (control.status == 200 and control.media == response.media)
+        # fail closed: an absent or unrecognised media class is never an indicator
+        assert response.media not in ("absent", "other")
         if path != "ftp":
-            assert response.media != "html"
+            assert response.media in ("plain", "octet", "json")
 
 
 @settings(max_examples=300, deadline=None)
