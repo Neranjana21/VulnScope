@@ -488,7 +488,7 @@ def test_command_shows_the_indicator_and_leaks_nothing(
     written = sorted(path.name for path in tmp_path.iterdir())
     leaked = _leaks(canary, out + document + caplog.text)
     assert not leaked
-    assert (code, written) == (0, ["report.html"])
+    assert (code, written) == (0, ["report.html", "report.json"])
     for needle in (
         "step=sql_error result=error_based_sql_injection_indicator outcome=issue",
         "reason=none finding_status=indicated (likely injectable, exploitation not tested) ",

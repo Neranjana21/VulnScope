@@ -20,6 +20,8 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import secrets
+import stat
 import sys
 from collections.abc import Sequence
 from datetime import timedelta
@@ -37,6 +39,11 @@ from vulnscope.policy.clock import SystemClock
 from vulnscope.policy.denylist import compute_policy_version
 from vulnscope.policy.types import EngagementPolicyView
 from vulnscope.report.assets_section import render_assets_document
+from vulnscope.report.json_report import (
+    SCHEMA_VERSION,
+    build_assets_json,
+    check_assets_json,
+)
 
 BANNER = (
     "OFFLINE ASSET IMPORT: nothing is sent, nothing is resolved; "
@@ -44,6 +51,7 @@ BANNER = (
 )
 DEFAULT_OUT = ".reports/assets"  # git-ignored
 REPORT_FILE = "assets.html"
+JSON_FILE = "assets.json"  # ADR-0020: the same inventory as JSON, written with the HTML
 LEDGER_NOTE = "an in-memory ledger that exists for this run only (not persisted)"
 _SCOPE_KEYS = frozenset({"engagement_id", "org_id", "allow", "deny", "expected_ip_ranges"})
 
@@ -103,6 +111,61 @@ def _check_out_dir(out: Path) -> None:
             raise _Refused("out_symlink")
     if probe.exists() and not probe.is_dir():
         raise _Refused("out_not_directory")
+
+
+def create_file(out: Path, name: str, text: str) -> None:
+    """Create-only ("x"): a file or symlink that appeared since is not written to. A partial
+    file this call made is removed."""
+    target = out / name
+    with target.open("x", encoding="utf-8") as handle:
+        try:
+            handle.write(text)
+        except BaseException:
+            target.unlink(missing_ok=True)
+            raise
+
+
+def _check_target(path: Path) -> None:
+    """A target is absent or a regular file. A symlink, directory or special file is refused."""
+    try:
+        mode = path.lstat().st_mode
+    except FileNotFoundError:
+        return
+    if not stat.S_ISREG(mode):
+        raise _Refused("out_report_not_regular")
+
+
+def _replace_pair(out: Path, document: str, json_text: str) -> None:
+    html_path, json_path = out / REPORT_FILE, out / JSON_FILE
+    _check_target(html_path)
+    _check_target(json_path)
+    # Staged in a private folder inside --out (same filesystem, so each replace is atomic).
+    stage = out / f".stage-{secrets.token_hex(8)}"
+    stage.mkdir(mode=0o700)
+    backup = stage / "old.html"
+    kept = False  # the old HTML is parked under the backup name
+    swapped = False  # the new HTML is in place
+    try:
+        create_file(stage, REPORT_FILE, document)
+        create_file(stage, JSON_FILE, json_text)
+        try:
+            html_path.replace(backup)
+            kept = True
+        except FileNotFoundError:
+            pass
+        (stage / REPORT_FILE).replace(html_path)
+        swapped = True
+        (stage / JSON_FILE).replace(json_path)
+    except BaseException:
+        if swapped:
+            html_path.unlink(missing_ok=True)  # ours, just placed: no mismatched pair
+        if kept:
+            backup.replace(html_path)
+        raise
+    finally:
+        for leftover in stage.iterdir():
+            leftover.unlink(missing_ok=True)
+        stage.rmdir()
 
 
 def _load_scope(path: str) -> EngagementPolicyView:
@@ -182,16 +245,17 @@ async def _run(args: argparse.Namespace, out: Path) -> int:
     except ImportRejected as exc:  # a cap reached across files: same fixed refusal as one file
         raise _Refused(f"import_{exc.code}") from exc
     document = render_assets_document(inventory)
+    json_text = build_assets_json(inventory)
+    if check_assets_json(inventory, json_text):
+        raise _Refused("report_json_check_failed")
     # Everything is validated and rendered: only now may anything on disk change.
     _check_out_dir(out)
     out.mkdir(parents=True, exist_ok=True)
     _check_out_dir(out)
-    # An earlier report must never read as this run's result. unlink removes a symlink at the
-    # file itself, never what it points to.
-    (out / REPORT_FILE).unlink(missing_ok=True)
-    # "x": create only. A file or symlink that appeared since is not written to.
-    with (out / REPORT_FILE).open("x", encoding="utf-8") as report:
-        report.write(document)
+    # An earlier pair is replaced as a pair or not at all (ADR-0020): both targets are checked
+    # before anything changes, both new files are written under temporary names, and a failure
+    # while swapping puts the old files back.
+    _replace_pair(out, document, json_text)
     counts: dict[str, int] = {}
     for row in inventory.assets:
         counts[row.label] = counts.get(row.label, 0) + 1
@@ -202,6 +266,7 @@ async def _run(args: argparse.Namespace, out: Path) -> int:
         **{f"label_{name.replace('-', '_')}": n for name, n in sorted(counts.items())},
     )
     _say(report_written="true", report_file=REPORT_FILE)
+    _say(json_file=JSON_FILE, schema_version=SCHEMA_VERSION)
     return 0
 
 

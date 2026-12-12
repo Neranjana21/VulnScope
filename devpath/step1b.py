@@ -14,7 +14,8 @@ An earlier ``report.html`` is never removed or replaced. ``--out`` is checked be
 else: if it already holds ``report.html`` (a file, symlink or anything else), is or lies
 below a symlink, is not a directory or cannot be created, the command refuses with exit 2,
 ``refused=<code>``, ``report_written=false`` and a note to choose a new ``--out``. The
-report is created exclusively, never through a symlink. Every failure prints
+report is created exclusively, never through a symlink. ADR-0020: report.json (the same
+model as JSON) is written with it, both files or neither, under the same rules. Every failure prints
 ``report_written=false``; success prints ``report_written=true``.
 
 Exit codes: 0 if both checks completed (issue or no issue) with the ledger and report
@@ -43,6 +44,12 @@ from vulnscope.config import Settings
 from vulnscope.db.session import get_async_engine
 from vulnscope.ledger.postgres_backend import PostgresChainBackend
 from vulnscope.policy.ratelimit import InMemoryRateLimitStore
+from vulnscope.report.json_report import (
+    SCHEMA_VERSION,
+    build_report_json,
+    check_report_dir,
+    check_report_json,
+)
 from vulnscope.report.labels import status_label
 from vulnscope.report.model import ReportModel
 from vulnscope.report.render import render_report, scored_assessment, sql_indicator_verified
@@ -51,6 +58,7 @@ from vulnscope.validate.types import HEADER_NAMES
 
 DEFAULT_OUT = ".reports/step1b"  # git-ignored
 REPORT_FILE = "report.html"
+JSON_FILE = "report.json"  # ADR-0020: the same model, rendered as JSON, in the same folder
 # ADR-0015: a synthetic, offline context fixture. A constant of this code: there is no option.
 CONTEXT_FIXTURE = Path(__file__).resolve().with_name("context_fixture.json")
 _COMPLETED = ("issue", "no_issue")
@@ -150,7 +158,7 @@ def check_out(out: Path) -> None:
     if _lexists(path):
         if not path.is_dir():
             raise ConfigRefused("out_not_directory")
-        if _lexists(path / REPORT_FILE):
+        if _lexists(path / REPORT_FILE) or _lexists(path / JSON_FILE):
             raise ConfigRefused("out_report_exists")
 
 
@@ -163,11 +171,11 @@ def prepare_out(out: Path) -> None:
         raise ConfigRefused("out_not_creatable") from None
 
 
-def _write_report(out: Path, document: str) -> None:
+def create_file(out: Path, name: str, document: str) -> None:
     """The one write: create-only, so nothing that exists (or appeared since the check) is
     overwritten or written through. A partial file this call made is removed."""
     prepare_out(out)
-    target = out / REPORT_FILE
+    target = out / name
     try:
         handle = target.open("x", encoding="utf-8")
     except FileExistsError:
@@ -180,6 +188,31 @@ def _write_report(out: Path, document: str) -> None:
     except BaseException:
         target.unlink(missing_ok=True)  # our own, just created, partial file
         raise
+
+
+def _write_report(out: Path, document: str) -> None:
+    create_file(out, REPORT_FILE, document)
+
+
+def write_reports(out: Path, model: ReportModel) -> None:
+    """Both files or neither. Everything is rendered and checked in memory first, so a model
+    that cannot be rendered writes nothing. The HTML is created first: if it is refused, no
+    JSON is written. If the JSON is refused, the HTML this call made is removed again (only
+    that file: it is ours, just created). A final read-back check that fails removes both."""
+    document = render_report(model)
+    json_text = build_report_json(model)
+    if check_report_json(model, json_text, document):
+        raise ConfigRefused("report_json_check_failed")
+    _write_report(out, document)
+    try:
+        create_file(out, JSON_FILE, json_text)
+    except BaseException:
+        (out / REPORT_FILE).unlink(missing_ok=True)
+        raise
+    if check_report_dir(out, model):
+        (out / REPORT_FILE).unlink(missing_ok=True)
+        (out / JSON_FILE).unlink(missing_ok=True)
+        raise ConfigRefused("report_json_check_failed")
 
 
 async def _run(out: Path, written: list[bool]) -> int:
@@ -244,9 +277,10 @@ async def _run(out: Path, written: list[bool]) -> int:
         _say(evidence_checks_ok=str(checks_ok).lower(), checked=len(model.evidence_checks))
         _say(report_check=model.integrity.status, report_problems=len(model.integrity.problems))
 
-        _write_report(out, render_report(model))
+        write_reports(out, model)
         written.append(True)
         _say(report_written="true", report_file=REPORT_FILE)
+        _say(report_json=JSON_FILE, report_json_check="ok", schema_version=SCHEMA_VERSION)
 
         runs = (result, sql)
         completed = all(run is not None and run.outcome in _COMPLETED for run in runs)
