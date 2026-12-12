@@ -20,6 +20,8 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import secrets
+import stat
 import sys
 from collections.abc import Sequence
 from datetime import timedelta
@@ -123,6 +125,49 @@ def create_file(out: Path, name: str, text: str) -> None:
             raise
 
 
+def _check_target(path: Path) -> None:
+    """A target is absent or a regular file. A symlink, directory or special file is refused."""
+    try:
+        mode = path.lstat().st_mode
+    except FileNotFoundError:
+        return
+    if not stat.S_ISREG(mode):
+        raise _Refused("out_report_not_regular")
+
+
+def _replace_pair(out: Path, document: str, json_text: str) -> None:
+    html_path, json_path = out / REPORT_FILE, out / JSON_FILE
+    _check_target(html_path)
+    _check_target(json_path)
+    # Staged in a private folder inside --out (same filesystem, so each replace is atomic).
+    stage = out / f".stage-{secrets.token_hex(8)}"
+    stage.mkdir(mode=0o700)
+    backup = stage / "old.html"
+    kept = False  # the old HTML is parked under the backup name
+    swapped = False  # the new HTML is in place
+    try:
+        create_file(stage, REPORT_FILE, document)
+        create_file(stage, JSON_FILE, json_text)
+        try:
+            html_path.replace(backup)
+            kept = True
+        except FileNotFoundError:
+            pass
+        (stage / REPORT_FILE).replace(html_path)
+        swapped = True
+        (stage / JSON_FILE).replace(json_path)
+    except BaseException:
+        if swapped:
+            html_path.unlink(missing_ok=True)  # ours, just placed: no mismatched pair
+        if kept:
+            backup.replace(html_path)
+        raise
+    finally:
+        for leftover in stage.iterdir():
+            leftover.unlink(missing_ok=True)
+        stage.rmdir()
+
+
 def _load_scope(path: str) -> EngagementPolicyView:
     try:
         data, _digest = read_import_file(path)
@@ -207,16 +252,10 @@ async def _run(args: argparse.Namespace, out: Path) -> int:
     _check_out_dir(out)
     out.mkdir(parents=True, exist_ok=True)
     _check_out_dir(out)
-    # An earlier report must never read as this run's result. unlink removes a symlink at the
-    # file itself, never what it points to. The JSON belongs to the HTML: same rule for both.
-    (out / REPORT_FILE).unlink(missing_ok=True)
-    (out / JSON_FILE).unlink(missing_ok=True)
-    create_file(out, REPORT_FILE, document)
-    try:
-        create_file(out, JSON_FILE, json_text)
-    except BaseException:
-        (out / REPORT_FILE).unlink(missing_ok=True)  # ours, just created: no partial pair
-        raise
+    # An earlier pair is replaced as a pair or not at all (ADR-0020): both targets are checked
+    # before anything changes, both new files are written under temporary names, and a failure
+    # while swapping puts the old files back.
+    _replace_pair(out, document, json_text)
     counts: dict[str, int] = {}
     for row in inventory.assets:
         counts[row.label] = counts.get(row.label, 0) + 1
