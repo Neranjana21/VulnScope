@@ -71,7 +71,8 @@ def _say_result(model: ReportModel, result: RunOutcome) -> bool:
     found = result.outcome == "issue"
     verified = found and exposed_indicator_verified(model, result.finding_id)
     verdict = "exposed_path_indicator" if verified else "not_indicated"
-    outcome, reason = result.outcome, "none" if verified else _result(result)
+    outcome: str = result.outcome
+    reason = "none" if verified else _result(result)
     if found and not verified:
         verdict, outcome, reason = "not_verified", "not_verified", "report_check_failed"
     status = _status(model, result)

@@ -3,10 +3,12 @@
 ``guarded_head`` and ``guarded_get`` are the only ways to send: fresh engagement view,
 then ``decide_and_record``, then a second fresh read of status and window, then exactly
 one fixed request to an in-code target on 127.0.0.1. One decision, one request. There are
-three requests, named by sealed ``devpath.targets`` shape objects (identity only):
+seven requests, named by sealed ``devpath.targets`` shape objects (identity only):
 
 - ``HEAD /``, to our own stub or the sealed ``JUICE_SHOP`` (ADR-0014);
-- the two GETs of the SQL error check, to ``JUICE_SHOP`` only (ADR-0016).
+- the two GETs of the SQL error check, to ``JUICE_SHOP`` only (ADR-0016);
+- the four HEADs of the exposed-files check (``guarded_probe``), to ``JUICE_SHOP`` only
+  (ADR-0019): only the status and one media class of each response leave this module.
 
 No cookie, credential or request body is ever sent and redirects are never followed. The
 scope guard decides; the re-check and the pin checks here can only refuse, never allow.
