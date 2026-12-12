@@ -3,10 +3,12 @@
 ``guarded_head`` and ``guarded_get`` are the only ways to send: fresh engagement view,
 then ``decide_and_record``, then a second fresh read of status and window, then exactly
 one fixed request to an in-code target on 127.0.0.1. One decision, one request. There are
-three requests, named by sealed ``devpath.targets`` shape objects (identity only):
+seven requests, named by sealed ``devpath.targets`` shape objects (identity only):
 
 - ``HEAD /``, to our own stub or the sealed ``JUICE_SHOP`` (ADR-0014);
-- the two GETs of the SQL error check, to ``JUICE_SHOP`` only (ADR-0016).
+- the two GETs of the SQL error check, to ``JUICE_SHOP`` only (ADR-0016);
+- the four HEADs of the exposed-files check (``guarded_probe``), to ``JUICE_SHOP`` only
+  (ADR-0019): only the status and one media class of each response leave this module.
 
 No cookie, credential or request body is ever sent and redirects are never followed. The
 scope guard decides; the re-check and the pin checks here can only refuse, never allow.
@@ -35,6 +37,10 @@ import h11
 
 from devpath.stub import NotTheRealStub, RunningStub, bound_port
 from devpath.targets import (
+    FILE_CONTROL,
+    FILE_ENV,
+    FILE_FTP,
+    FILE_GIT_HEAD,
     HEAD_ROOT,
     JUICE_SHOP,
     JUICE_SHOP_PORT,
@@ -51,18 +57,37 @@ from vulnscope.policy.resolver import ResolutionError
 from vulnscope.policy.target import TargetParseError, canonical_target
 from vulnscope.policy.types import Action, EngagementPolicyView, PolicyDecision, RuleId
 from vulnscope.validate.sql_error import ERROR_SIGNATURE
-from vulnscope.validate.types import HEADER_NAMES, HeaderResponse, SearchResponse
+from vulnscope.validate.types import (
+    HEADER_NAMES,
+    HeaderResponse,
+    MediaType,
+    ProbeResponse,
+    SearchResponse,
+)
 
 PINNED_HOST = "127.0.0.1"
 ADAPTER_PREFIX = "devpath.security_headers@1|job="
 SQL_ADAPTER_PREFIX = "devpath.sql_error@1|job="
-# The only GET paths that exist. Juice Shop's route is from memory and unverified.
+EXPOSED_ADAPTER_PREFIX = "devpath.exposed_files@1|job="
+# ADR-0019: the four HEAD paths. The control is an unknown, random-looking path.
+_FILE_CONTROL_PATH = "/vs-nf-4c1d9e7a"
+_FILE_GIT_HEAD_PATH = "/.git/HEAD"
+_FILE_ENV_PATH = "/.env"
+_FILE_FTP_PATH = "/ftp/"
+# The only GET paths that exist. The route was seen once by the owner (2026-12-09, Juice Shop
+# 20.4.0-SNAPSHOT, a manual curl, not a VulnScope run); other versions may differ.
 _SQL_CONTROL_PATH = "/rest/products/search?q=vsctl7f3a"
-# One RAW U+0027, never percent-encoded: the policy parser rejects any % in a target,
-# and the text decided, hashed in the ledger and sent must be the same bytes.
-_SQL_PROBE_PATH = "/rest/products/search?q='"
+# Two RAW characters, U+0027 then U+0029, never percent-encoded: the policy parser rejects
+# any % in a target, and the text decided, hashed in the ledger and sent must be the same
+# bytes. The owner's manual test sent them raw. A lone quote answered 200 with no error on
+# the observed version, so it is no longer accepted anywhere.
+_SQL_PROBE_PATH = "/rest/products/search?q=')"
 ORIGIN_URL_SQL_CONTROL = f"http://{PINNED_HOST}:{JUICE_SHOP_PORT}{_SQL_CONTROL_PATH}"
 ORIGIN_URL_SQL_PROBE = f"http://{PINNED_HOST}:{JUICE_SHOP_PORT}{_SQL_PROBE_PATH}"
+ORIGIN_URL_FILE_CONTROL = f"http://{PINNED_HOST}:{JUICE_SHOP_PORT}{_FILE_CONTROL_PATH}"
+ORIGIN_URL_FILE_GIT_HEAD = f"http://{PINNED_HOST}:{JUICE_SHOP_PORT}{_FILE_GIT_HEAD_PATH}"
+ORIGIN_URL_FILE_ENV = f"http://{PINNED_HOST}:{JUICE_SHOP_PORT}{_FILE_ENV_PATH}"
+ORIGIN_URL_FILE_FTP = f"http://{PINNED_HOST}:{JUICE_SHOP_PORT}{_FILE_FTP_PATH}"
 TOTAL_TIMEOUT_S = 5.0  # per request: connect, send and receive together
 RECHECK_TIMEOUT_S = 2.0  # the pre-send re-read; running out of time refuses
 RECHECK_CODES = ("revoked_before_send", "window_closed_before_send", "recheck_failed")
@@ -75,6 +100,7 @@ FAILURE_CODES = (
     "body_too_large",
     "body_length_unknown",
     "content_encoded",
+    "headers_ambiguous",
 )
 MAX_HEADER_BYTES = 16 * 1024
 MAX_BODY_BYTES = 64 * 1024  # decoded body of a GET
@@ -149,7 +175,19 @@ def _line(shape: object, decision: PolicyDecision | None) -> tuple[str, str, str
         return "GET", _SQL_CONTROL_PATH, SQL_ADAPTER_PREFIX
     if shape is SQL_PROBE:
         return "GET", _SQL_PROBE_PATH, SQL_ADAPTER_PREFIX
+    if shape is FILE_CONTROL:
+        return "HEAD", _FILE_CONTROL_PATH, EXPOSED_ADAPTER_PREFIX
+    if shape is FILE_GIT_HEAD:
+        return "HEAD", _FILE_GIT_HEAD_PATH, EXPOSED_ADAPTER_PREFIX
+    if shape is FILE_ENV:
+        return "HEAD", _FILE_ENV_PATH, EXPOSED_ADAPTER_PREFIX
+    if shape is FILE_FTP:
+        return "HEAD", _FILE_FTP_PATH, EXPOSED_ADAPTER_PREFIX
     raise SendRefused("shape_not_allowed", decision)
+
+
+def _is_file_shape(shape: object) -> bool:
+    return any(shape is s for s in (FILE_CONTROL, FILE_GIT_HEAD, FILE_ENV, FILE_FTP))
 
 
 def _request_line(
@@ -238,6 +276,27 @@ async def _read_head(sock: socket.socket, conn: h11.Connection) -> h11.Response:
             raise _WireError("protocol_error")
 
 
+_MEDIA_CLASSES: dict[bytes, MediaType] = {
+    b"text/html": "html",
+    b"application/xhtml+xml": "html",
+    b"text/plain": "plain",
+    b"application/json": "json",
+    b"application/octet-stream": "octet",
+}
+
+
+def _media_class(headers: Sequence[tuple[bytes, bytes]]) -> MediaType:
+    """One class of a closed set from ``Content-Type``; parameters are dropped here and the
+    value is never kept. More than one such header, however equal, is ambiguous."""
+    values = [v for n, v in headers if n == b"content-type"]
+    if not values:
+        return "absent"
+    if len(values) > 1:
+        raise _WireError("headers_ambiguous")
+    essence = values[0].split(b";", 1)[0].strip().lower()
+    return _MEDIA_CLASSES.get(essence, "other")
+
+
 def _require_checkable_body(headers: Sequence[tuple[bytes, bytes]]) -> None:
     """Only an unencoded body whose end the server declared can be shown to be complete.
     A close-delimited body cannot be told apart from a cut connection."""
@@ -283,8 +342,8 @@ async def _search_body(sock: socket.socket, conn: h11.Connection) -> bool:
 
 
 async def _exchange(
-    sock: socket.socket, ip: str, port: int, method: str, path: str
-) -> HeaderResponse | SearchResponse:
+    sock: socket.socket, ip: str, port: int, method: str, path: str, probe: bool = False
+) -> HeaderResponse | SearchResponse | ProbeResponse:
     loop = asyncio.get_running_loop()
     await loop.sock_connect(sock, (ip, port))  # numeric address: no lookup
     conn = h11.Connection(h11.CLIENT, max_incomplete_event_size=MAX_HEADER_BYTES)
@@ -296,6 +355,8 @@ async def _exchange(
     await loop.sock_sendall(sock, wire)
     response = await _read_head(sock, conn)
     status = response.status_code
+    if probe:  # ADR-0019: the status and one media class; nothing else of the response
+        return ProbeResponse(status=status, media=_media_class(list(response.headers)))
     if method == "HEAD":
         return HeaderResponse(
             status=status,
@@ -308,12 +369,12 @@ async def _exchange(
 
 
 async def _send(
-    ip: str, port: int, method: str, path: str, decision: PolicyDecision
-) -> HeaderResponse | SearchResponse:
+    ip: str, port: int, method: str, path: str, decision: PolicyDecision, probe: bool = False
+) -> HeaderResponse | SearchResponse | ProbeResponse:
     sock = _new_socket()
     try:
         async with asyncio.timeout(TOTAL_TIMEOUT_S):
-            return await _exchange(sock, ip, port, method, path)
+            return await _exchange(sock, ip, port, method, path, probe)
     except TimeoutError:  # must precede OSError, its base class
         code = "timeout"
     except _WireError as exc:
@@ -335,7 +396,7 @@ async def _pinned_send(
     decision: PolicyDecision,
     sending: asyncio.Event | None,
     shape: RequestShape = HEAD_ROOT,
-) -> HeaderResponse | SearchResponse:
+) -> HeaderResponse | SearchResponse | ProbeResponse:
     """The last gate before a socket: allowlisted target, allowlisted shape for it, then
     the pin. No await comes between these checks and the creation of the socket."""
     port = _target_port(target, decision)
@@ -345,7 +406,7 @@ async def _pinned_send(
         raise SendRefused(refused, decision)
     if sending is not None:
         sending.set()  # signal only: the decision is recorded and the send starts now
-    return await _send(PINNED_HOST, port, method, path, decision)
+    return await _send(PINNED_HOST, port, method, path, decision, _is_file_shape(shape))
 
 
 async def _guarded(
@@ -355,7 +416,7 @@ async def _guarded(
     deps: TransportDeps,
     run_id: str,
     sending: asyncio.Event | None,
-) -> tuple[PolicyDecision, HeaderResponse | SearchResponse | None]:
+) -> tuple[PolicyDecision, HeaderResponse | SearchResponse | ProbeResponse | None]:
     port = _target_port(target, None)
     _, path, prefix = _request_line(target, shape, None)
     action = Action(kind="http", target=_url(port, path), adapter=prefix + run_id)
@@ -420,4 +481,24 @@ async def guarded_get(
         raise SendRefused("shape_not_allowed", None)
     decision, response = await _guarded(target, shape, fresh_view, deps, run_id, sending)
     assert response is None or isinstance(response, SearchResponse)
+    return decision, response
+
+
+async def guarded_probe(
+    *,
+    target: LabTarget,
+    shape: RequestShape,
+    fresh_view: Callable[[], Awaitable[EngagementPolicyView]],
+    deps: TransportDeps,
+    run_id: str,
+    sending: asyncio.Event | None = None,
+) -> tuple[PolicyDecision, ProbeResponse | None]:
+    """As ``guarded_get``, for one of the four HEADs of the exposed-files indicator
+    (ADR-0019), to ``JUICE_SHOP`` only. ``shape`` must be one of ``FILE_CONTROL``,
+    ``FILE_GIT_HEAD``, ``FILE_ENV`` or ``FILE_FTP``; there is no path or method argument.
+    Only the status and one media class leave this function."""
+    if not _is_file_shape(shape):
+        raise SendRefused("shape_not_allowed", None)
+    decision, response = await _guarded(target, shape, fresh_view, deps, run_id, sending)
+    assert response is None or isinstance(response, ProbeResponse)
     return decision, response

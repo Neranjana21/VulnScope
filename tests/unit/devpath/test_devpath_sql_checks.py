@@ -16,7 +16,7 @@ from vulnscope.policy.types import RuleId
 
 ORIGIN = "http://127.0.0.1:3000"
 CONTROL_URL = ORIGIN + "/rest/products/search?q=vsctl7f3a"
-PROBE_URL = ORIGIN + "/rest/products/search?q='"
+PROBE_URL = ORIGIN + "/rest/products/search?q=')"
 EXCERPT = (
     "control request status class: 2xx\n"
     "control signature: absent\n"
@@ -343,7 +343,11 @@ class World:
 
 def test_the_per_check_table() -> None:
     checks = mod("devpath.checks")
-    assert sorted(checks.CHECKS) == ["devpath.security_headers", "devpath.sql_error"]
+    assert sorted(checks.CHECKS) == [
+        "devpath.exposed_files",
+        "devpath.security_headers",
+        "devpath.sql_error",
+    ]
     sql, header = checks.SQL_CHECK, checks.HEADER_CHECK
     assert (sql.title, sql.cwe) == (SQL_TITLE, "CWE-89")
     assert (header.title, header.cwe) == (HEADER_TITLE, None)

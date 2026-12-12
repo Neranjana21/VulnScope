@@ -33,4 +33,12 @@ class RequestShape:
 
 HEAD_ROOT: Final = RequestShape()  # HEAD / (both targets)
 SQL_CONTROL: Final = RequestShape()  # the harmless control GET (JUICE_SHOP only)
-SQL_PROBE: Final = RequestShape()  # the one-quote probe GET (JUICE_SHOP only)
+SQL_PROBE: Final = RequestShape()  # the one fixed probe GET (JUICE_SHOP only)
+
+# ADR-0019: the four HEAD requests of the exposed-files indicator (JUICE_SHOP only). The path
+# texts are constants of the sender; no object here carries a path or a method.
+FILE_CONTROL: Final = RequestShape()  # HEAD of one unknown path, always first
+FILE_GIT_HEAD: Final = RequestShape()
+FILE_ENV: Final = RequestShape()
+FILE_FTP: Final = RequestShape()
+FILE_SHAPES: Final = (FILE_CONTROL, FILE_GIT_HEAD, FILE_ENV, FILE_FTP)  # identity use only

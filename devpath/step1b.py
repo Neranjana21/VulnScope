@@ -10,12 +10,17 @@ probe GET. Each request has its own recorded decision. Output follows that comma
 rules: fixed keys, ids, counts, rule ids and constants only, never exception text and
 nothing derived from a response body beyond the verdict.
 
-An earlier ``report.html`` in ``--out`` is removed at the start, so a run that stops
-early leaves no report.
+An earlier ``report.html`` is never removed or replaced. ``--out`` is checked before anything
+else: if it already holds ``report.html`` (a file, symlink or anything else), is or lies
+below a symlink, is not a directory or cannot be created, the command refuses with exit 2,
+``refused=<code>``, ``report_written=false`` and a note to choose a new ``--out``. The
+report is created exclusively, never through a symlink. Every failure prints
+``report_written=false``; success prints ``report_written=true``.
 
 Exit codes: 0 if both checks completed (issue or no issue) with the ledger and report
 checks ok; 1 for anything else, including a failed connection or an unusable response
-(no finding from that check); 2 for a usage error or configuration refusal.
+(no finding from that check); 2 for a usage error, a configuration refusal or an ``--out``
+refusal.
 """
 
 from __future__ import annotations
@@ -127,10 +132,61 @@ def _say_sql(model: ReportModel, result: RunOutcome | None) -> None:
             _say(evidence_id=item.id, ledger_seq=item.ledger_seq)
 
 
-async def _run(out: Path) -> int:
+def _lexists(path: Path) -> bool:
+    return path.is_symlink() or path.exists()
+
+
+def check_out(out: Path) -> None:
+    """Refuse, with a fixed code and before anything is created, an ``--out`` that could
+    replace, hide or redirect a report. Looks only; creates and removes nothing. Every
+    component of the absolute path is checked without following links. A ``..`` component
+    is refused as a symlink risk (a lexical collapse could hide one)."""
+    if ".." in out.parts:
+        raise ConfigRefused("out_symlink")
+    path = out.absolute()
+    for prefix in (*reversed(path.parents), path):
+        if prefix.is_symlink():
+            raise ConfigRefused("out_symlink")
+    if _lexists(path):
+        if not path.is_dir():
+            raise ConfigRefused("out_not_directory")
+        if _lexists(path / REPORT_FILE):
+            raise ConfigRefused("out_report_exists")
+
+
+def prepare_out(out: Path) -> None:
+    """Create the directory (after every refusal that needs no write). No permission probe:
+    an unwritable place is found by trying, and refused with a fixed code."""
+    try:
+        out.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        raise ConfigRefused("out_not_creatable") from None
+
+
+def _write_report(out: Path, document: str) -> None:
+    """The one write: create-only, so nothing that exists (or appeared since the check) is
+    overwritten or written through. A partial file this call made is removed."""
+    prepare_out(out)
+    target = out / REPORT_FILE
+    try:
+        handle = target.open("x", encoding="utf-8")
+    except FileExistsError:
+        raise ConfigRefused("out_report_exists") from None
+    except OSError:
+        raise ConfigRefused("out_not_creatable") from None
+    try:
+        with handle:
+            handle.write(document)
+    except BaseException:
+        target.unlink(missing_ok=True)  # our own, just created, partial file
+        raise
+
+
+async def _run(out: Path, written: list[bool]) -> int:
     settings = Settings()
     url = require_task_database(settings)  # before any engine or socket
     context = load_context(CONTEXT_FIXTURE)  # also before any engine or socket
+    prepare_out(out)  # likewise: an --out that cannot be created stops the run here
     engine = get_async_engine(url)  # SQL echo is off by default
     try:
         seeded = await seed_engagement(settings=settings, engine=engine, target=JUICE_SHOP)
@@ -188,11 +244,8 @@ async def _run(out: Path) -> int:
         _say(evidence_checks_ok=str(checks_ok).lower(), checked=len(model.evidence_checks))
         _say(report_check=model.integrity.status, report_problems=len(model.integrity.problems))
 
-        out.mkdir(parents=True, exist_ok=True)
-        document = render_report(model)
-        # "x": create only. A file or symlink that appeared since the start is not written to.
-        with (out / REPORT_FILE).open("x", encoding="utf-8") as report:
-            report.write(document)
+        _write_report(out, render_report(model))
+        written.append(True)
         _say(report_written="true", report_file=REPORT_FILE)
 
         runs = (result, sql)
@@ -216,21 +269,25 @@ def main(argv: Sequence[str] | None = None) -> int:
         args = build_parser().parse_args(argv)
     except _UsageError:
         _say(usage_error="true")
+        _say(report_written="false")
         return 2
     previous = logging.root.manager.disable
     logging.disable(logging.CRITICAL)
     print(LABEL)
+    written: list[bool] = []
     try:
         out = Path(args.out)
-        # Before anything can fail: an earlier report must never read as this run's result.
-        # unlink removes a symlink itself, never what it points to.
-        (out / REPORT_FILE).unlink(missing_ok=True)
-        code = asyncio.run(_run(out))
+        check_out(out)  # looks only: an earlier report is never touched
+        code = asyncio.run(_run(out, written))
     except ConfigRefused as refusal:
         _say(refused=refusal.code)
+        _say(report_written=str(bool(written)).lower())
+        if refusal.code.startswith("out_"):
+            _say(next="choose_a_new_out")
         return 2
     except BaseException as exc:  # noqa: B036 - class name only, whatever was raised
         _say(error=type(exc).__name__)
+        _say(report_written=str(bool(written)).lower())
         return 1
     finally:
         logging.disable(previous)

@@ -63,6 +63,18 @@ class SearchResponse:
     signature_present: bool | None
 
 
+MediaType = Literal["html", "plain", "json", "octet", "other", "absent"]
+
+
+@dataclass(frozen=True)
+class ProbeResponse:
+    """What the sender keeps of one HEAD of the exposed-files indicator (ADR-0019): the
+    status and one media class from a closed set. No header value, length or body is kept."""
+
+    status: int
+    media: MediaType
+
+
 @dataclass(frozen=True)
 class RedactedEvidence:
     """``content_sha256`` is the SHA-256 of the stored excerpt bytes (UTF-8)."""

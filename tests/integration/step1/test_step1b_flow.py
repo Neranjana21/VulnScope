@@ -230,7 +230,7 @@ def test_command_end_to_end(
     assert [request.split(b"\r\n", 1)[0] for request in app.requests] == [
         b"HEAD / HTTP/1.1",
         b"GET /rest/products/search?q=vsctl7f3a HTTP/1.1",
-        b"GET /rest/products/search?q=' HTTP/1.1",
+        b"GET /rest/products/search?q=') HTTP/1.1",
     ]
     for needle in (
         "lab_isolation=not_verified",
