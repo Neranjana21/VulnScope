@@ -35,7 +35,13 @@ from vulnscope.report.assets_section import (
     MAX_SOURCES,
     render_assets_document,
 )
-from vulnscope.report.labels import EXPOSED_ADAPTER, SQL_ADAPTER
+from vulnscope.report.labels import (
+    EXPOSED_ADAPTER,
+    EXPOSED_INDICATED_LABEL,
+    NOT_VERIFIED_LABEL,
+    SQL_ADAPTER,
+    SQL_INDICATED_LABEL,
+)
 from vulnscope.report.model import ReportModel
 from vulnscope.report.render import (
     _EXPOSED_LIMITS,
@@ -443,6 +449,52 @@ def _html_cell(value: str) -> str:
     return html_module.escape(_clean(value), quote=True)
 
 
+_FIXED_LABELS: Final = {
+    SQL_ADAPTER: SQL_INDICATED_LABEL,
+    EXPOSED_ADAPTER: EXPOSED_INDICATED_LABEL,
+}
+_STATUS_KEYS: Final = frozenset({"status", "label", "status_label"})
+
+
+def _is_confirmed(value: object) -> bool:
+    return isinstance(value, str) and value.strip().casefold() == "confirmed"
+
+
+def _confirmed_field(value: Any) -> bool:
+    """True if a key named status, label or status_label (any case) holds "confirmed" anywhere
+    inside ``value``. Free text under other keys (a title, an excerpt) is not looked at."""
+    if isinstance(value, dict):
+        return any(
+            (isinstance(k, str) and k.strip().casefold() in _STATUS_KEYS and _is_confirmed(v))
+            or _confirmed_field(v)
+            for k, v in value.items()
+        )
+    if isinstance(value, list):
+        return any(_confirmed_field(v) for v in value)
+    return False
+
+
+def _confirmed_problems(item: dict[str, Any], adapter: str, expected: dict[str, str]) -> list[str]:
+    """The fail-closed "never confirmed" rule for an SQL or exposed-files finding (ADR-0020).
+    1. ``status_label`` must be exactly the fixed label of its adapter (labels.py), or the
+       fixed "not verified" label, or the label the renderer derives from a stored status that
+       is not "confirmed"; it is never "confirmed" in any case or spacing.
+    2. No field named status, label or status_label (any case, at any depth in the finding)
+       may hold "confirmed": that would be the raw stored status leaking.
+    Free text such as a title may contain the word; it is not a status field."""
+    problems: list[str] = []
+    label = item.get("status_label")
+    allowed = {_FIXED_LABELS[adapter], NOT_VERIFIED_LABEL}
+    derived = expected.get(str(item.get("id")))
+    if derived is not None and not _is_confirmed(derived):
+        allowed.add(derived)
+    if _is_confirmed(label) or label not in allowed:
+        problems.append("confirmed_label")
+    if _confirmed_field(item):
+        problems.append("confirmed_field")
+    return problems
+
+
 def check_report_json(
     model: ReportModel, json_text: str, html_text: str | None = None
 ) -> tuple[str, ...]:
@@ -461,13 +513,14 @@ def check_report_json(
         problems.append("unsafe_string")
     findings = data.get("findings")
     findings = findings if isinstance(findings, list) else []
+    expected_by_id = {_s(f.id): _s(_shown_status(model, f)) for f in model.findings}
     for item in findings:
         if not isinstance(item, dict):
             continue
         adapter = item.get("source_adapter")
         name = adapter.get("name") if isinstance(adapter, dict) else None
-        if name in _CONFIRMING_ADAPTERS and item.get("status_label") == "confirmed":
-            problems.append("confirmed_label")
+        if name in _CONFIRMING_ADAPTERS:
+            problems.extend(_confirmed_problems(item, str(name), expected_by_id))
     expected_labels = [_s(_shown_status(model, f)) for f in model.findings]
     actual_labels = [f.get("status_label") if isinstance(f, dict) else None for f in findings]
     if actual_labels != expected_labels:

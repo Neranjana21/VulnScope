@@ -23,7 +23,17 @@ The HTML report is for people. A machine-readable form of the same result lets l
 
 **The report check also verifies the JSON** (`check_report_json`, `check_report_dir`). The JSON must parse (no duplicate keys, no `NaN`), carry `schema_version`, contain no unsafe or markup character, never label an SQL or exposed-files finding "confirmed", match the model byte for byte, and agree with the HTML on the verification result and the finding labels. A missing, malformed, over-size or symlinked JSON beside an HTML report is a failure.
 
+**The "never confirmed" rule (fail-closed).** For a finding whose adapter is `devpath.sql_error` or `devpath.exposed_files`: (1) `status_label` must equal the fixed label from `report/labels.py` for that adapter, or the fixed "not verified" label, or the label derived from a stored status that is not "confirmed"; "confirmed" in any case or spacing fails with `confirmed_label`. (2) No field named `status`, `label` or `status_label` (any case, any depth inside that finding) may hold "confirmed"; that would be the raw stored status leaking, and fails with `confirmed_field`. Free text (a title, an excerpt) may contain the word and is not a status field, so a finding titled "SQLi confirmed" passes.
+
+**The assets pair is replaced all or nothing.** `devpath.assets` checks both `assets.html` and `assets.json` first (absent or a regular file; a symlink, directory or special file is refused with `out_report_not_regular` and `report_written=false`), writes both new files in a private staging folder inside `--out`, then swaps them; if a swap fails the old HTML is put back and the old files stay as they were.
+
 ## Consequences
 - The JSON is only as true as the model; it adds no evidence. Readers must treat it as untrusted target-derived text (rule 9), like the HTML.
 - A consumer must check `schema_version` and ignore keys it does not know only if it accepts the risk; the key set is closed per version.
 - Slice 1 replaces `devpath/`; the builder lives in `vulnscope.report` and survives.
+
+## Backlog (from the review, not done here)
+- BL-JSON-F3: a crash or full disk between creating `report.html` and `report.json` (step1b, exposed) leaves a lone HTML and the next run is refused; stage both and rename last.
+- BL-JSON-F4: read the assets files back from disk after writing, as step1b does with `check_report_dir`.
+- BL-JSON-F5: `json_report.py` imports about 16 private names from `render.py` and depends on its exact HTML cell text; expose a small public API there (owner approval) or pin the cells with a test.
+- BL-JSON-F6: the assets JSON cleans strings at the report cap (4096) while the assets HTML caps at 2048, and `_strings` caps lists at 100 where the HTML does not; align both with the assets module.
