@@ -224,6 +224,26 @@ _LAB_ADDED: tuple[str, ...] = (
 LAB_APP_LIMITS: tuple[str, ...] = (
     tuple(_LAB_REPLACED.get(item, item) for item in LIMITS) + _LAB_ADDED + _SCORING_LIMITS
 )
+# The limits of an exposed-files report: the request sentences of the SQL and header reports
+# (two fixed GETs) do not apply to it, so they are replaced.
+_EXPOSED_REQUESTS = (
+    "It sends four fixed HEAD requests to the lab app on 127.0.0.1:3000: one control for an "
+    "unknown path, then /.git/HEAD, /.env and /ftp/. No body is read. It is meant only for a "
+    "deliberately vulnerable lab app that the operator runs locally."
+)
+_EXPOSED_REQUESTS_ONLY = (
+    "DNS, TLS, redirect following and real targets are not exercised. The only requests are "
+    "the four fixed HEAD requests of the exposed-files check; no body is read."
+)
+_EXPOSED_LIMIT_ITEMS: tuple[str, ...] = tuple(
+    _EXPOSED_REQUESTS
+    if item == _LAB_REPLACED[LIMITS[1]]
+    else _EXPOSED_REQUESTS_ONLY
+    if item == _LAB_REPLACED[LIMITS[7]]
+    else item
+    for item in LAB_APP_LIMITS
+    if item != _LAB_ADDED[2]
+)
 _LIMITS_BY_KIND: dict[TargetKind, tuple[str, ...]] = {
     "own_stub": LIMITS,
     "lab_app": LAB_APP_LIMITS,
@@ -778,6 +798,12 @@ def _scope_section(model: ReportModel) -> list[_Markup]:
     ]
 
 
+def _limits_for(model: ReportModel) -> tuple[str, ...]:
+    if model.exposed_result is not None:
+        return _EXPOSED_LIMIT_ITEMS
+    return _LIMITS_BY_KIND[model.target_kind]
+
+
 def _ledger_section(model: ReportModel) -> list[_Markup]:
     verify = model.verify
     checkpoint = (
@@ -798,7 +824,7 @@ def _ledger_section(model: ReportModel) -> list[_Markup]:
             ]
         ),
         _el("h3", "Limits of this assessment"),
-        _bullets(_LIMITS_BY_KIND[model.target_kind]),
+        _bullets(_limits_for(model)),
     ]
 
 
@@ -812,13 +838,16 @@ def _sql_summary(model: ReportModel) -> str:
     return f"not indicated (reason: {result}). This does not show that the application is safe."
 
 
+def _exposed_ok(model: ReportModel) -> bool:
+    return any(_verified_exposed(model, finding) for finding in model.findings)
+
+
 def _exposed_summary(model: ReportModel) -> str:
     result = model.exposed_result
     if result is None:
         return _EXPOSED_NO_RESULT
     if result == "indicator":
-        verified = any(_verified_exposed(model, finding) for finding in model.findings)
-        return _EXPOSED_INDICATED if verified else _EXPOSED_UNVERIFIED
+        return _EXPOSED_INDICATED if _exposed_ok(model) else _EXPOSED_UNVERIFIED
     return f"not indicated (reason: {result}). This does not show that the application is safe."
 
 
@@ -828,7 +857,7 @@ def _exposed_lines(model: ReportModel) -> list[_Markup]:
         _el("p", "Exposed-files check outcome: ", model.outcome),
         _el("p", _EXPOSED_LINE, _exposed_summary(model)),
     ]
-    if model.exposed_paths:
+    if model.exposed_paths and (model.exposed_result != "indicator" or _exposed_ok(model)):
         items = [f"{PATH_TEXT[name]}: {code}" for name, code in model.exposed_paths]
         parts.append(_bullets(items))
     parts.append(_el("p", _EXPOSED_LIMITS))

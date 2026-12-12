@@ -88,8 +88,9 @@ def _say_result(model: ReportModel, result: RunOutcome) -> bool:
         decision_seq=_joined(result.decision_seqs),
     )
     _say(contents="not_retrieved", target_identity="not_verified")
-    for name, code in result.paths:  # our own constants, never anything from a response
-        _say(path=name, code=code)
+    if verified or not found:  # an unverified indicator claims nothing, not even per path
+        for name, code in result.paths:  # our own constants, never anything from a response
+            _say(path=name, code=code)
     for item in model.evidence:
         if item.finding_id == result.finding_id:
             _say(evidence_id=item.id, ledger_seq=item.ledger_seq)

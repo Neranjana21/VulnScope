@@ -129,3 +129,20 @@ def test_the_default_step1b_run_never_calls_the_exposed_check() -> None:
         assert forbidden not in names
     for other in ("step1.py", "assets.py"):
         assert "run_exposed_check" not in _names(root / other)
+
+
+def test_an_unverified_indicator_prints_no_per_path_indicated_line(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from types import SimpleNamespace
+
+    from devpath.runner import RunOutcome
+
+    paths = (("git_head", "indicated"), ("env", "indicated"), ("ftp", "not_found"))
+    result = RunOutcome("issue", (1, 2), "f-1", None, paths)
+    model = SimpleNamespace(findings=(), evidence=())  # nothing verifies: a tampered excerpt
+    assert command()._say_result(model, result) is False
+    out = capsys.readouterr().out
+    assert "result=not_verified outcome=not_verified reason=report_check_failed" in out
+    assert "code=indicated" not in out and "path=" not in out
+    assert "contents=not_retrieved" in out

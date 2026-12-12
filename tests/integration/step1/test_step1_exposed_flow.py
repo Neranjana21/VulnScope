@@ -536,6 +536,7 @@ def test_command_claims_no_indicator_when_the_evidence_row_was_edited(
     assert code == 1
     assert "step=exposed_files result=not_verified outcome=not_verified" in out
     assert "exposed_path_indicator" not in out and "finding_status=indicated" not in out
+    assert "code=indicated" not in out and "<li>/.env: indicated</li>" not in document
     assert LABEL_TEXT not in document
 
 

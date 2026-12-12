@@ -196,3 +196,51 @@ def test_hostile_text_in_the_excerpt_is_never_rendered_as_a_result() -> None:
     document = render_report(model)
     assert "<b>" + CANARY not in document
     assert LABEL not in _text(document)
+
+
+def test_the_exposed_report_limits_state_head_requests_not_two_gets() -> None:
+    for model in (exposed_model(), _unverified()["mismatch"]):
+        text = _text(render_report(model))
+        assert "two fixed GET" not in text
+        assert "two fixed GETs" not in text
+        assert "four fixed HEAD requests" in text
+        assert "no body is read" in text
+
+
+def test_the_sql_and_header_reports_keep_their_limits_wording() -> None:
+    base = make_model()
+    lab = dataclasses.replace(base, target_kind="lab_app")
+    assert "two fixed GET requests" in _text(render_report(lab))
+
+
+def test_a_new_closed_reason_is_a_known_result_and_path_code() -> None:
+    model = exposed_model(
+        findings=(),
+        evidence=(),
+        outcome="inconclusive",
+        exposed_result="media_type_unrecognised",
+        exposed_paths=(
+            ("git_head", "media_type_unrecognised"),
+            ("env", "not_found"),
+            ("ftp", "not_found"),
+        ),
+    )
+    summary = section(render_report(model), 0)
+    assert "not indicated (reason: media_type_unrecognised)" in summary
+    assert "/.git/HEAD: media_type_unrecognised" in summary
+
+
+@pytest.mark.parametrize("name", sorted(_unverified()))
+def test_an_unverified_run_prints_no_per_path_indicated_line(name: str) -> None:
+    model = _unverified()[name]
+    if model.exposed_result != "indicator":
+        pytest.skip("not an indicator run")
+    summary = section(render_report(model), 0)
+    assert "/.env: indicated" not in summary
+    assert "indicated" not in summary.replace("not indicated", "")
+    assert "nothing is claimed" in summary
+
+
+def test_a_tampered_excerpt_prints_no_indicated_path_line() -> None:
+    summary = section(render_report(exposed_model(EXCERPT + "\nx")), 0)
+    assert "/.env: indicated" not in summary and "nothing is claimed" in summary
