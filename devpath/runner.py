@@ -28,7 +28,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from devpath import LABEL
-from devpath.checks import HEADER_CHECK, SQL_CHECK, Check, check_for
+from devpath.checks import EXPOSED_CHECK, HEADER_CHECK, SQL_CHECK, Check, check_for
 from devpath.engagement import (
     EXECUTION_PATH,
     build_view,
@@ -37,7 +37,18 @@ from devpath.engagement import (
     load_engagement,
 )
 from devpath.stub import RunningStub
-from devpath.targets import HEAD_ROOT, SQL_CONTROL, SQL_PROBE, LabTarget, RequestShape
+from devpath.targets import (
+    FILE_CONTROL,
+    FILE_ENV,
+    FILE_FTP,
+    FILE_GIT_HEAD,
+    FILE_SHAPES,
+    HEAD_ROOT,
+    SQL_CONTROL,
+    SQL_PROBE,
+    LabTarget,
+    RequestShape,
+)
 from devpath.transport import (
     RECHECK_CODES,
     SendFailed,
@@ -45,6 +56,7 @@ from devpath.transport import (
     TransportDeps,
     guarded_get,
     guarded_head,
+    guarded_probe,
 )
 from vulnscope.config import Settings
 from vulnscope.ledger.canonical import JsonValue, sanitize_payload
@@ -70,12 +82,17 @@ from vulnscope.report.model import (
     ReportOutcome,
     TargetKind,
 )
-from vulnscope.validate import sql_error
+from vulnscope.validate import exposed_files, sql_error
 from vulnscope.validate.context import AssetContext
 from vulnscope.validate.evidence import build_evidence
 from vulnscope.validate.scoring import ScoredFields, expected_fields
 from vulnscope.validate.security_headers import evaluate
-from vulnscope.validate.types import HeaderResponse, RedactedEvidence, SearchResponse
+from vulnscope.validate.types import (
+    HeaderResponse,
+    ProbeResponse,
+    RedactedEvidence,
+    SearchResponse,
+)
 
 WATCH_INTERVAL_S = 0.25
 MAX_LEDGER_ENTRIES = 1000  # report read bound; more means "check incomplete"
@@ -89,7 +106,8 @@ class RunOutcome:
     detail: str | None = None  # closed vocabulary: a rule id or a fixed reason code
 
 
-Sent = tuple[PolicyDecision, HeaderResponse | SearchResponse | None]
+Response = HeaderResponse | SearchResponse | ProbeResponse
+Sent = tuple[PolicyDecision, Response | None]
 
 
 async def _watch(sending: asyncio.Event, still_permitted: Callable[[], Awaitable[bool]]) -> None:
@@ -113,6 +131,15 @@ async def _send_watched(
     sending = asyncio.Event()  # set by the sender after the recorded, pinned ALLOW
 
     async def guarded() -> Sent:
+        if any(shape is item for item in FILE_SHAPES):
+            return await guarded_probe(
+                target=stub,  # type: ignore[arg-type]  # refused unless the lab app
+                shape=shape,
+                fresh_view=fresh_view,
+                deps=deps,
+                run_id=run_id,
+                sending=sending,
+            )
         if shape is HEAD_ROOT:
             return await guarded_head(
                 stub=stub, fresh_view=fresh_view, deps=deps, run_id=run_id, sending=sending
@@ -202,7 +229,7 @@ class _Run:
 
     async def attempt(
         self, shape: RequestShape, prior: tuple[int, ...]
-    ) -> RunOutcome | tuple[PolicyDecision, HeaderResponse | SearchResponse]:
+    ) -> RunOutcome | tuple[PolicyDecision, Response]:
         """One request. A ``RunOutcome`` ends the run. ``prior`` holds the decisions the
         run has already recorded."""
         try:
@@ -316,6 +343,52 @@ async def run_sql_check(
         return RunOutcome(result.outcome, seqs, None, result.reason)
     scored = expected_fields(context, sql_indicator=True)
     written = await run.record(decision, sql_error.build_evidence(result), scored)
+    return replace(written, decision_seqs=seqs)
+
+
+async def run_exposed_check(
+    *,
+    settings: Settings,
+    engine: AsyncEngine,
+    engagement_id: str,
+    org_id: str,
+    stub: LabTarget,
+    rate_limit_store: RateLimitStore | None = None,
+) -> RunOutcome:
+    """ADR-0019: a HEAD of an unknown path, then HEADs of three fixed paths only after a
+    usable control, each with its own decision, re-check and watcher. The sender refuses any
+    target but ``JUICE_SHOP``. ``detail`` is None only for ``issue``. Meant to be its own run
+    with its own rate-limit store: the burst of 5 does not cover it after another check."""
+    run = _Run(settings, engine, engagement_id, org_id, stub, EXPOSED_CHECK, rate_limit_store)
+    first = await run.attempt(FILE_CONTROL, ())
+    if isinstance(first, RunOutcome):
+        return first
+    control_decision, control = first
+    assert isinstance(control, ProbeResponse) and control_decision.ledger_seq is not None
+    seqs: tuple[int, ...] = (control_decision.ledger_seq,)
+    stopped = exposed_files.control_stop(control)
+    if stopped is not None:
+        return RunOutcome(stopped.outcome, seqs, None, stopped.reason)
+    answers: dict[exposed_files.PathName, ProbeResponse] = {}
+    decisions: dict[exposed_files.PathName, PolicyDecision] = {}
+    fixed: tuple[tuple[exposed_files.PathName, RequestShape], ...] = (
+        ("git_head", FILE_GIT_HEAD),
+        ("env", FILE_ENV),
+        ("ftp", FILE_FTP),
+    )
+    for name, shape in fixed:
+        step = await run.attempt(shape, seqs)
+        if isinstance(step, RunOutcome):
+            return step
+        decision, response = step
+        assert isinstance(response, ProbeResponse) and decision.ledger_seq is not None
+        seqs = (*seqs, decision.ledger_seq)
+        answers[name], decisions[name] = response, decision
+    result = exposed_files.evaluate(control, answers)
+    if result.outcome != "issue":
+        return RunOutcome(result.outcome, seqs, None, result.reason)
+    linked = next(decisions[item.name] for item in result.paths if item.outcome == "issue")
+    written = await run.record(linked, exposed_files.build_evidence(result))
     return replace(written, decision_seqs=seqs)
 
 
@@ -445,6 +518,9 @@ def _decision_agrees(check: Check, linked: LedgerEntry | None, entries: list[Led
     if check.decision_url is not None:
         if action.get("target_sha256") != _sha256(check.decision_url):
             return False
+    if check.decision_urls:
+        if action.get("target_sha256") not in {_sha256(u) for u in check.decision_urls}:
+            return False
     if check.control_url is None:
         return True
     wanted = (label, _sha256(check.control_url))
@@ -487,6 +563,8 @@ def _evidence_agrees(
         if e.kind == "finding.transition" and e.payload.get("finding_id") == finding.id
     ]
     digest = _sha256(row.redacted_excerpt)
+    if check.excerpt_ok is not None and not check.excerpt_ok(row.redacted_excerpt):
+        return False
     return (
         (row.kind, row.expected, row.observed, finding.title, finding.cwe)
         == (check.evidence_kind, check.expected, check.observed, check.title, check.cwe)
@@ -620,6 +698,8 @@ async def collect_report(
     outcome: ReportOutcome,
     target_kind: TargetKind,
     sql_result: str | None = None,
+    exposed_result: str | None = None,
+    exposed_paths: tuple[tuple[str, str], ...] = (),
     context: AssetContext | None = None,
 ) -> ReportModel:
     check_config(settings, engine)
@@ -690,6 +770,8 @@ async def collect_report(
         outcome=outcome,
         target_kind=target_kind,  # in memory only: it chooses the report wording
         sql_result=sql_result,  # in memory only; the renderer enforces a closed set
+        exposed_result=exposed_result,  # likewise
+        exposed_paths=exposed_paths,  # likewise: (path name, result code) pairs
         verify=VerifyResponse(
             result=checked.result,
             first_bad_seq=checked.first_bad_seq,

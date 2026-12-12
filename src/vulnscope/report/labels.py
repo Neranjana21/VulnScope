@@ -10,7 +10,11 @@ from typing import Final
 
 SQL_ADAPTER: Final = "devpath.sql_error"
 HEADER_ADAPTER: Final = "devpath.security_headers"
+EXPOSED_ADAPTER: Final = "devpath.exposed_files"
 SQL_INDICATED_LABEL: Final = "indicated (likely injectable, exploitation not tested)"
+# ADR-0019: stored as the same word the SQL indicator stores, never displayed as
+# "confirmed": only headers were seen, no content was retrieved.
+EXPOSED_INDICATED_LABEL: Final = "indicated (path responds distinctly; contents not retrieved)"
 NOT_VERIFIED_LABEL: Final = "not verified"
 
 
@@ -21,6 +25,8 @@ def status_label(adapter_name: str | None, status: str) -> str:
         return status
     if adapter_name == SQL_ADAPTER:
         return SQL_INDICATED_LABEL
+    if adapter_name == EXPOSED_ADAPTER:
+        return EXPOSED_INDICATED_LABEL
     if adapter_name == HEADER_ADAPTER:
         return status
     return NOT_VERIFIED_LABEL

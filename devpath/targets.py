@@ -41,3 +41,4 @@ FILE_CONTROL: Final = RequestShape()  # HEAD of one unknown path, always first
 FILE_GIT_HEAD: Final = RequestShape()
 FILE_ENV: Final = RequestShape()
 FILE_FTP: Final = RequestShape()
+FILE_SHAPES: Final = (FILE_CONTROL, FILE_GIT_HEAD, FILE_ENV, FILE_FTP)  # identity use only

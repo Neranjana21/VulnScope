@@ -81,6 +81,11 @@ class ReportModel:
     # ADR-0016, lab app only: "indicator", "not_run" or a reason code from the renderer's
     # closed set. None is reported as "no result recorded", never as a result.
     sql_result: str | None = None
+    # ADR-0019, lab app only: set only for a run of the exposed-files check, which is its own
+    # run. "indicator" or a reason code; ``exposed_paths`` holds (path name, result code)
+    # pairs of a closed set, checked by the renderer. In memory only, never stored.
+    exposed_result: str | None = None
+    exposed_paths: tuple[tuple[str, str], ...] = ()
     # PS-08 slice 1, in memory only: the offline context the stored scores are checked against.
     # None means no context was supplied, so a stored score cannot be verified or shown.
     context: AssetContext | None = None

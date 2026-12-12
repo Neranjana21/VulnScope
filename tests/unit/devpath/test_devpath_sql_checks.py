@@ -343,7 +343,11 @@ class World:
 
 def test_the_per_check_table() -> None:
     checks = mod("devpath.checks")
-    assert sorted(checks.CHECKS) == ["devpath.security_headers", "devpath.sql_error"]
+    assert sorted(checks.CHECKS) == [
+        "devpath.exposed_files",
+        "devpath.security_headers",
+        "devpath.sql_error",
+    ]
     sql, header = checks.SQL_CHECK, checks.HEADER_CHECK
     assert (sql.title, sql.cwe) == (SQL_TITLE, "CWE-89")
     assert (header.title, header.cwe) == (HEADER_TITLE, None)

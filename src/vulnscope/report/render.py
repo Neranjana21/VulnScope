@@ -17,8 +17,15 @@ from collections.abc import Iterable, Sequence
 from vulnscope.models.schemas.finding import UNSCORED, EvidenceView, FindingView
 from vulnscope.policy.types import RuleId
 from vulnscope.report.assets_section import render_assets_section
-from vulnscope.report.labels import SQL_ADAPTER, status_label
+from vulnscope.report.labels import EXPOSED_ADAPTER, SQL_ADAPTER, status_label
 from vulnscope.report.model import ReportModel, TargetKind
+from vulnscope.validate.exposed_files import (
+    PATH_NAMES,
+    PATH_REASONS,
+    PATH_TEXT,
+    RUN_REASONS,
+    parse_indicator_excerpt,
+)
 from vulnscope.validate.scoring import (
     KEV_EPSS_NOTE,
     POLICY_VERSION,
@@ -261,6 +268,39 @@ _SQL_NOT_INDICATED: frozenset[str] = frozenset(
         *(rule.value for rule in RuleId if rule is not RuleId.ALLOW),
     )
 )
+# ADR-0019. Constants of this module, never target data.
+_EXPOSED_RESULTS: frozenset[str] = frozenset(
+    (
+        "indicator",
+        *RUN_REASONS,
+        # failures of the sender and runner, as for the SQL check
+        *(code for code in _SQL_NOT_INDICATED if code not in SQL_REASONS and code != "not_run"),
+    )
+)
+_EXPOSED_CODES: frozenset[str] = frozenset(("indicated", *PATH_REASONS))
+_EXPOSED_LINE = "Exposed files and listing indicator: "
+_EXPOSED_INDICATED = (
+    "at least one fixed path answered with a status and media type that differ from the answer "
+    "to an unknown path. Only headers were requested: the contents were not retrieved, so it is "
+    "not shown that a file or a listing is readable."
+)
+_EXPOSED_NO_RESULT = "no result recorded for this report."
+_EXPOSED_UNVERIFIED = "the result could not be verified against its evidence; nothing is claimed."
+_EXPOSED_LIMITS = (
+    "Listing and file indicator only; contents not retrieved. Four HEAD requests were sent to "
+    "127.0.0.1:3000 in this run: an unknown path, then /.git/HEAD, /.env and /ftp/, one each. "
+    "No header check and no SQL check ran in this run, so the request list in the limits of "
+    "section 7 does not apply to it. It is not a complete exposed-file scan, it cannot identify "
+    "Juice Shop, and a server may answer HEAD differently from GET. A catch-all page that "
+    "answers every path alike gives no indicator, and /ftp/ is then inconclusive. Lab "
+    "isolation is not verified. SEC-6 and GR-SEC-9 are open."
+)
+_EXPOSED_REMEDIATION = (
+    "Remove or block dotfiles and version-control or configuration paths (such as .git and "
+    ".env) from the web root, and disable directory listing. VulnScope did not read the "
+    "contents: the operator checks by hand whether a file was really readable, and rotates any "
+    "secret it held."
+)
 _SQL_LINE = "SQL error check: "
 _SQL_INDICATED = (
     "error-based SQL injection indicator (CWE-89). Exploitation was not tested, and the "
@@ -432,6 +472,26 @@ def scored_assessment(model: ReportModel, finding_id: str | None) -> Assessment 
     return None
 
 
+def _verified_exposed(model: ReportModel, finding: FindingView) -> bool:
+    """Fail closed, as ``_verified_sql``; each excerpt must parse as an indicator excerpt."""
+    if model.integrity.status != "ok" or finding.source_adapter.name != EXPOSED_ADAPTER:
+        return False
+    linked = [item for item in model.evidence if item.finding_id == finding.id]
+    if not linked or sorted(item.id for item in linked) != sorted(finding.evidence_ids):
+        return False
+    return all(
+        _agrees(model, item)
+        and item.adapter == finding.source_adapter
+        and parse_indicator_excerpt(item.redacted_excerpt) is not None
+        for item in linked
+    )
+
+
+def exposed_indicator_verified(model: ReportModel, finding_id: str | None) -> bool:
+    """Whether this finding's exposed-files indicator may be claimed. The command uses it too."""
+    return any(f.id == finding_id and _verified_exposed(model, f) for f in model.findings)
+
+
 def _shown_status(model: ReportModel, finding: FindingView) -> str:
     """The adapter name is relied on only if the report check is ok, the evidence names the
     same adapter and, for the SQL check, is verified. Otherwise it counts as undetermined."""
@@ -441,7 +501,10 @@ def _shown_status(model: ReportModel, finding: FindingView) -> str:
         for item in model.evidence
         if item.finding_id == finding.id
     )
-    if not agreed or (name == SQL_ADAPTER and not _verified_sql(model, finding)):
+    unverified = (name == SQL_ADAPTER and not _verified_sql(model, finding)) or (
+        name == EXPOSED_ADAPTER and not _verified_exposed(model, finding)
+    )
+    if not agreed or unverified:
         name = None
     return status_label(name, finding.status)
 
@@ -456,6 +519,10 @@ def _remediation_block(model: ReportModel, finding: FindingView) -> list[_Markup
     parts = [_el("p", _el("strong", "Remediation"))]
     if finding.source_adapter.name == SQL_ADAPTER:
         return parts + _sql_remediation(model, finding)
+    if finding.source_adapter.name == EXPOSED_ADAPTER:
+        if model.target_kind != "lab_app" or not _verified_exposed(model, finding):
+            return [*parts, _el("p", _NOT_VERIFIED)]
+        return [*parts, _el("p", _EXPOSED_REMEDIATION)]
     absent = _verified_absent(model, finding)
     if absent is None:
         return [*parts, _el("p", _NOT_VERIFIED)]
@@ -470,6 +537,11 @@ def _remediation_block(model: ReportModel, finding: FindingView) -> list[_Markup
             _el("p", before, name, after),
         ]
     return parts
+
+
+def _no_snippets() -> list[_Markup]:
+    """An exposed-files run: the fix is configuration advice, shown with the finding."""
+    return [_el("p", "No code snippet for this run. Retest: ", _NOT_IMPLEMENTED)]
 
 
 def _snippets_section(target_kind: TargetKind) -> list[_Markup]:
@@ -740,7 +812,32 @@ def _sql_summary(model: ReportModel) -> str:
     return f"not indicated (reason: {result}). This does not show that the application is safe."
 
 
+def _exposed_summary(model: ReportModel) -> str:
+    result = model.exposed_result
+    if result is None:
+        return _EXPOSED_NO_RESULT
+    if result == "indicator":
+        verified = any(_verified_exposed(model, finding) for finding in model.findings)
+        return _EXPOSED_INDICATED if verified else _EXPOSED_UNVERIFIED
+    return f"not indicated (reason: {result}). This does not show that the application is safe."
+
+
+def _exposed_lines(model: ReportModel) -> list[_Markup]:
+    """The run of the exposed-files check: its own run, so no header or SQL line is shown."""
+    parts = [
+        _el("p", "Exposed-files check outcome: ", model.outcome),
+        _el("p", _EXPOSED_LINE, _exposed_summary(model)),
+    ]
+    if model.exposed_paths:
+        items = [f"{PATH_TEXT[name]}: {code}" for name, code in model.exposed_paths]
+        parts.append(_bullets(items))
+    parts.append(_el("p", _EXPOSED_LIMITS))
+    return parts
+
+
 def _outcome_lines(model: ReportModel) -> list[_Markup]:
+    if model.exposed_result is not None:
+        return _exposed_lines(model)
     if model.target_kind != "lab_app":
         return [_el("p", "Outcome: ", model.outcome)]
     return [
@@ -772,6 +869,18 @@ def render_report(model: ReportModel) -> str:
         known = model.sql_result == "indicator" or model.sql_result in _SQL_NOT_INDICATED
         if not known or model.target_kind != "lab_app":
             raise ValueError("report model has an unknown SQL check result")
+    if model.exposed_result is not None or model.exposed_paths:
+        paths_ok = all(
+            name in PATH_NAMES and code in _EXPOSED_CODES for name, code in model.exposed_paths
+        )
+        if (
+            model.exposed_result not in _EXPOSED_RESULTS
+            or not paths_ok
+            or len(model.exposed_paths) > len(PATH_NAMES)
+            or model.target_kind != "lab_app"
+            or model.sql_result is not None
+        ):
+            raise ValueError("report model has an unknown exposed-files result")
     sections: list[tuple[str, list[_Markup]]] = [
         (
             "1 Summary and top fixes",
@@ -801,7 +910,12 @@ def render_report(model: ReportModel) -> str:
             "5 Attack paths and the recommended fix set (method stated)",
             [_el("p", _NOT_IMPLEMENTED, " No paths, fix set or method.")],
         ),
-        ("6 Fix snippets and retest results", _snippets_section(model.target_kind)),
+        (
+            "6 Fix snippets and retest results",
+            _no_snippets()
+            if model.exposed_result is not None
+            else _snippets_section(model.target_kind),
+        ),
         ("7 Ledger verification result, checkpoint status and limitations", _ledger_section(model)),
     ]
     head = _el(
