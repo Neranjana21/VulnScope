@@ -36,15 +36,16 @@ from devpath.checks import EXPOSED_CHECK
 from devpath.engagement import ConfigRefused, require_task_database, seed_engagement
 from devpath.runner import RunOutcome, collect_report, run_exposed_check
 from devpath.step1 import _checks_ok, _joined, _Parser, _say, _UsageError
-from devpath.step1b import _write_report, check_out, prepare_out
+from devpath.step1b import JSON_FILE, check_out, prepare_out, write_reports
 from devpath.targets import JUICE_SHOP
 from vulnscope.config import Settings
 from vulnscope.db.session import get_async_engine
 from vulnscope.ledger.postgres_backend import PostgresChainBackend
 from vulnscope.policy.ratelimit import InMemoryRateLimitStore
+from vulnscope.report.json_report import SCHEMA_VERSION
 from vulnscope.report.labels import status_label
 from vulnscope.report.model import ReportModel
-from vulnscope.report.render import exposed_indicator_verified, render_report
+from vulnscope.report.render import exposed_indicator_verified
 
 DEFAULT_OUT = ".reports/exposed"  # git-ignored; its own folder, never step1b's
 _COMPLETED = ("issue", "no_issue")
@@ -132,9 +133,10 @@ async def _run(out: Path, written: list[bool]) -> int:
         _say(evidence_checks_ok=str(checks_ok).lower(), checked=len(model.evidence_checks))
         _say(report_check=model.integrity.status, report_problems=len(model.integrity.problems))
 
-        _write_report(out, render_report(model))
+        write_reports(out, model)
         written.append(True)
         _say(report_written="true", report_file="report.html")
+        _say(report_json=JSON_FILE, report_json_check="ok", schema_version=SCHEMA_VERSION)
 
         found = result.outcome == "issue"
         # Exactly the finding of this run, confirmed, verified, and nothing else.

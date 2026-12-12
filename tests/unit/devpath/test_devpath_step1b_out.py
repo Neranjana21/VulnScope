@@ -177,7 +177,7 @@ def test_a_missing_out_directory_is_created_and_the_report_is_new(
     out_dir = tmp_path / "a" / "b"
     code, out = _run(out_dir, capsys)
     assert code == 0 and "report_written=true" in out and "report_written=false" not in out
-    assert sorted(p.name for p in out_dir.iterdir()) == ["report.html"]
+    assert sorted(p.name for p in out_dir.iterdir()) == ["report.html", "report.json"]
 
 
 def test_an_existing_empty_out_directory_gets_one_report(

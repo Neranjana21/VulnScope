@@ -477,7 +477,7 @@ def test_command_shows_the_indicator_and_leaks_nothing(
     assert lines(app) == ORDER
     leaked = _leaks(canary, out + document + caplog.text)
     assert not leaked
-    assert (code, sorted(p.name for p in tmp_path.iterdir())) == (0, ["report.html"])
+    assert (code, sorted(p.name for p in tmp_path.iterdir())) == (0, ["report.html", "report.json"])
     for needle in (
         "step=exposed_files result=exposed_path_indicator outcome=issue",
         f"reason=none finding_status={LABEL_TEXT} ",

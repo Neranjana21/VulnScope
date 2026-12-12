@@ -37,6 +37,11 @@ from vulnscope.policy.clock import SystemClock
 from vulnscope.policy.denylist import compute_policy_version
 from vulnscope.policy.types import EngagementPolicyView
 from vulnscope.report.assets_section import render_assets_document
+from vulnscope.report.json_report import (
+    SCHEMA_VERSION,
+    build_assets_json,
+    check_assets_json,
+)
 
 BANNER = (
     "OFFLINE ASSET IMPORT: nothing is sent, nothing is resolved; "
@@ -44,6 +49,7 @@ BANNER = (
 )
 DEFAULT_OUT = ".reports/assets"  # git-ignored
 REPORT_FILE = "assets.html"
+JSON_FILE = "assets.json"  # ADR-0020: the same inventory as JSON, written with the HTML
 LEDGER_NOTE = "an in-memory ledger that exists for this run only (not persisted)"
 _SCOPE_KEYS = frozenset({"engagement_id", "org_id", "allow", "deny", "expected_ip_ranges"})
 
@@ -103,6 +109,18 @@ def _check_out_dir(out: Path) -> None:
             raise _Refused("out_symlink")
     if probe.exists() and not probe.is_dir():
         raise _Refused("out_not_directory")
+
+
+def create_file(out: Path, name: str, text: str) -> None:
+    """Create-only ("x"): a file or symlink that appeared since is not written to. A partial
+    file this call made is removed."""
+    target = out / name
+    with target.open("x", encoding="utf-8") as handle:
+        try:
+            handle.write(text)
+        except BaseException:
+            target.unlink(missing_ok=True)
+            raise
 
 
 def _load_scope(path: str) -> EngagementPolicyView:
@@ -182,16 +200,23 @@ async def _run(args: argparse.Namespace, out: Path) -> int:
     except ImportRejected as exc:  # a cap reached across files: same fixed refusal as one file
         raise _Refused(f"import_{exc.code}") from exc
     document = render_assets_document(inventory)
+    json_text = build_assets_json(inventory)
+    if check_assets_json(inventory, json_text):
+        raise _Refused("report_json_check_failed")
     # Everything is validated and rendered: only now may anything on disk change.
     _check_out_dir(out)
     out.mkdir(parents=True, exist_ok=True)
     _check_out_dir(out)
     # An earlier report must never read as this run's result. unlink removes a symlink at the
-    # file itself, never what it points to.
+    # file itself, never what it points to. The JSON belongs to the HTML: same rule for both.
     (out / REPORT_FILE).unlink(missing_ok=True)
-    # "x": create only. A file or symlink that appeared since is not written to.
-    with (out / REPORT_FILE).open("x", encoding="utf-8") as report:
-        report.write(document)
+    (out / JSON_FILE).unlink(missing_ok=True)
+    create_file(out, REPORT_FILE, document)
+    try:
+        create_file(out, JSON_FILE, json_text)
+    except BaseException:
+        (out / REPORT_FILE).unlink(missing_ok=True)  # ours, just created: no partial pair
+        raise
     counts: dict[str, int] = {}
     for row in inventory.assets:
         counts[row.label] = counts.get(row.label, 0) + 1
@@ -202,6 +227,7 @@ async def _run(args: argparse.Namespace, out: Path) -> int:
         **{f"label_{name.replace('-', '_')}": n for name, n in sorted(counts.items())},
     )
     _say(report_written="true", report_file=REPORT_FILE)
+    _say(json_file=JSON_FILE, schema_version=SCHEMA_VERSION)
     return 0
 
 
