@@ -19,20 +19,20 @@ Operators may hold an OWASP ZAP "traditional JSON" report. VulnScope must not ru
 - **Command** `python -m devpath.zap_import --scope scope.json --zap FILE [--out DIR]`: no host, URL or port option. Create-only and never replaces: if either output exists (even a dangling symlink) nothing is written. Both files or neither (a partial pair this call made is removed). Both are read back from disk (no symlink) and run through `check_zap_json`; any failure removes what this call made and prints `report_written=false`. Output is fixed keys and counts only.
 
 ## Assumptions about the ZAP layout (all UNVERIFIED, from memory, no real file was ever read)
-| # | Assumption | Failure mode |
+| # | Assumption (each row: from memory, unverified) | Failure mode |
 |---|---|---|
-| A-1 | Top level is an object with a `site` list (1 to 50 entries); other top-level keys are ignored | `wrong_shape` refusal |
-| A-2 | `site[].@host` is the site's host; instance URIs must match it | instances dropped (`site_mismatch`) |
-| A-3 | `site[].alerts[]` is a list of objects | counted drop |
-| A-4 | The alert name is under `alert`, falling back to `name` | placeholder name |
-| A-5 | `pluginid` is a string or int of up to 9 digits | alert dropped |
-| A-6 | `riskcode` is 0 to 3 (string or int) | alert dropped |
-| A-7 | `confidence` is 0 to 4 | shown "unknown" |
-| A-8 | `cweid` and `wascid` are digits; 0, -1 or absent mean none | shown "none" |
-| A-9 | Each alert has an `instances` list whose items have a `uri` | alert dropped (`no_instances`) |
-| A-10 | An alert-level `count` is ignored; our own count of valid instances is used | n/a |
-| A-11 | An alert with no valid instance is dropped; no host is guessed from the site block | alert dropped |
-| A-12 | Identical alerts (plugin, name, ratings, CWE, WASC) on several sites merge into one with per-host counts | n/a |
+| A-1 | Top level is an object with a `site` list (1 to 50 entries); other top-level keys are ignored (from memory, unverified) | `wrong_shape` refusal |
+| A-2 | `site[].@host` is the site's host; instance URIs must match it (from memory, unverified) | instances dropped (`site_mismatch`) |
+| A-3 | `site[].alerts[]` is a list of objects (from memory, unverified) | counted drop |
+| A-4 | The alert name is under `alert`, falling back to `name` (from memory, unverified) | placeholder name |
+| A-5 | `pluginid` is a string or int of up to 9 digits (from memory, unverified) | alert dropped |
+| A-6 | `riskcode` is 0 to 3 (string or int) (from memory, unverified) | alert dropped |
+| A-7 | `confidence` is 0 to 4 (from memory, unverified) | shown "unknown" |
+| A-8 | `cweid` and `wascid` are digits; 0, -1 or absent mean none (from memory, unverified) | shown "none" |
+| A-9 | Each alert has an `instances` list whose items have a `uri` (from memory, unverified) | alert dropped (`no_instances`) |
+| A-10 | An alert-level `count` is ignored; our own count of valid instances is used (from memory, unverified) | n/a |
+| A-11 | An alert with no valid instance is dropped; no host is guessed from the site block (from memory, unverified) | alert dropped |
+| A-12 | Identical alerts (plugin, name, ratings, CWE, WASC) on several sites merge into one with per-host counts (from memory, unverified) | n/a |
 
 If a real file differs, the failure is a counted drop or a refusal, never a silent guess; a mismatch amends this ADR rather than loosening the parser.
 
@@ -67,3 +67,12 @@ If a real file differs, the failure is a counted drop or a refusal, never a sile
 - BL-ZAP-2: verify the parser against one real ZAP file; the owner reports only boolean facts, and a mismatch amends the allowlist rather than loosening the parser.
 - ZAP XML and HTML formats are unsupported.
 - The ADR-0017 follow-ups (import entries in a scanned engagement's chain, `job=` carrying a hash) still apply.
+- BL-ZAP-3: a host that contains the reserved word (for example `unconfirmed.example.test`) passes the parser, then the document check refuses the whole import with the generic `report_json_check_failed`; refuse earlier with a dedicated code or drop and count, and pin it with a test.
+- BL-ZAP-4: alert names are free printable ASCII, so a key-shaped or JWT-shaped string up to 120 characters can reach the HTML and JSON; add a pattern deny or a known-plugin-name allowlist. The charset also rejects `"` and `;` in real names (they fall back to the placeholder).
+- BL-ZAP-5: the pre-write `check_zap_json` call in `devpath.zap_import` is not pinned (mutant M15 survives); test that a failing document never reaches `create_file`.
+- BL-ZAP-6: TOCTOU between `_check_out_dir`, `mkdir` and `open`; open the directory once with `O_DIRECTORY|O_NOFOLLOW` and use `dir_fd`; create the files with mode 0600.
+- BL-ZAP-7: "both files or neither" does not hold for SIGKILL, power loss or a full disk after the first file; document it or write temp names and `link()` them into place.
+- BL-ZAP-8: equivalent or unpinned guards survive mutation (`_AUTHORITY_BAD` `@`/backslash term, the BOM check, percent and entity branches of `_reserved_word_present`, redundant pre-checks); unit-test them directly or remove the dead code.
+- BL-ZAP-9: `report/zap_report.py` imports six private helpers from `json_report`; freeze a golden ZAP JSON for a fixed model or promote the helpers to a shared module.
+- BL-ZAP-10: the hosts table shows rule `ALLOW` for an IP literal inside an allowed CIDR; render it as "label only" and add a test that no cell reads as bare `ALLOW`.
+- BL-ZAP-11: the read-back compares against a model rebuilt from the same in-memory objects, so it proves the disk matches the render, not that the model is right; keep the independent key, provenance and word checks as the real guard.

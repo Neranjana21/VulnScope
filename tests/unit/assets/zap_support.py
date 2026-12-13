@@ -98,7 +98,10 @@ def canary_document() -> dict[str, Any]:
     """One valid alert on one in-scope host, with a canary in every forbidden field."""
     c = CANARIES
     request = {
-        "requestheader": f"GET /x HTTP/1.1\r\nCookie: {c['cookie']}\r\nX-Key: {c['key']}",
+        "requestheader": (
+            f"GET /x HTTP/1.1\r\nX-Hdr: {c["request_header"]}\r\n"
+            f"Cookie: {c["cookie"]}\r\nX-Key: {c["key"]}"
+        ),
         "requestbody": c["request_body"],
         "responseheader": f"HTTP/1.1 200\r\nSet-Cookie: {c['response_header']}",
         "responsebody": c["response_body"],

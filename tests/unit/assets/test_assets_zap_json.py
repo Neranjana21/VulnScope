@@ -462,6 +462,19 @@ def test_unknown_and_forbidden_keys_leave_no_trace() -> None:
     assert "canary-dropped-host.test" not in repr(result)
 
 
+def test_positive_control_every_canary_is_planted_and_the_helper_detects_a_leak() -> None:
+    raw = z.dumps(z.canary_document()).decode()
+    missing = [name for name, token in z.CANARIES.items() if token not in raw]
+    assert missing == []
+    assert z.leaks(raw)
+    # The same helper the leak tests use must fail on a deliberately contaminated output.
+    result = _ok(z.canary_document())
+    for token in z.CANARIES.values():
+        assert z.leaks(repr(result) + " " + token)
+        assert z.leaks(repr(result) + " " + token.lower())
+    assert not z.leaks(repr(result))
+
+
 def test_the_result_has_no_addresses_ports_or_extra_text() -> None:
     result = _ok(z.canary_document())
     for record in result.records:

@@ -88,8 +88,8 @@ def _read_back(path: Path) -> str:
     try:
         data, _digest = read_import_file(path)
         return data.decode("utf-8")
-    except (ImportRejected, UnicodeDecodeError) as exc:
-        raise _Refused("report_json_check_failed") from exc
+    except (ImportRejected, UnicodeDecodeError):
+        raise _Refused("report_json_check_failed") from None
 
 
 def _exists(path: Path) -> bool:
@@ -116,8 +116,8 @@ def _write_pair(
             made.append(html_path)
             create_file(out, JSON_FILE, json_text)
             made.append(json_path)
-        except FileExistsError as exc:
-            raise _Refused("out_report_exists") from exc
+        except FileExistsError:
+            raise _Refused("out_report_exists") from None
         on_disk_html = _read_back(html_path)
         on_disk_json = _read_back(json_path)
         if check_zap_json(inv, result.alerts, on_disk_json, on_disk_html):
@@ -133,7 +133,7 @@ async def _run(args: argparse.Namespace, out: Path) -> int:
     try:
         result = load_zap_json(args.zap)
     except ImportRejected as exc:
-        raise _Refused(f"import_zap_{exc.code}") from exc
+        raise _Refused(f"import_zap_{exc.code}") from None
     if not result.alerts:
         raise _Refused("zap_no_alerts")
     try:
@@ -145,13 +145,13 @@ async def _run(args: argparse.Namespace, out: Path) -> int:
             ledger_note=LEDGER_NOTE,
         )
     except ImportRejected as exc:
-        raise _Refused(f"import_{exc.code}") from exc
+        raise _Refused(f"import_{exc.code}") from None
     inventory = finalize_inventory(built)
     try:
         document = render_zap_document(inventory, result.alerts)
         json_text = build_zap_json(inventory, result.alerts)
-    except ValueError as exc:
-        raise _Refused("report_too_large") from exc
+    except ValueError:
+        raise _Refused("report_too_large") from None
     if check_zap_json(inventory, result.alerts, json_text, document):
         raise _Refused("report_json_check_failed")
     # Everything is validated and rendered: only now may anything on disk change.

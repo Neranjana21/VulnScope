@@ -150,6 +150,11 @@ def _load(data: bytes) -> dict[str, Any]:
     check_size(data)
     if not json_depth_ok(data, MAX_ZAP_DEPTH):
         raise ImportRejected("too_deep")
+    # The parse error is dropped, never chained: JSONDecodeError keeps the whole document
+    # (.doc) and UnicodeDecodeError keeps the bytes (.object). Raising outside the ``except``
+    # leaves __cause__ and __context__ both empty.
+    value: Any = None
+    failed = False
     try:
         text = data.decode("utf-8")
         if text.startswith("\ufeff"):
@@ -160,8 +165,10 @@ def _load(data: bytes) -> dict[str, Any]:
             parse_constant=_reject_constant,
             parse_float=_finite_float,
         )
-    except (UnicodeDecodeError, ValueError, RecursionError) as exc:
-        raise ImportRejected("bad_json") from exc
+    except (UnicodeDecodeError, ValueError, RecursionError):
+        failed = True
+    if failed:
+        raise ImportRejected("bad_json")
     if not isinstance(value, dict):
         raise ImportRejected("wrong_shape")
     _count_nodes(value)
