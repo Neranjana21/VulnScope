@@ -152,7 +152,7 @@ def _load(data: bytes) -> dict[str, Any]:
         raise ImportRejected("too_deep")
     try:
         text = data.decode("utf-8")
-        if text.startswith("﻿"):
+        if text.startswith("\ufeff"):
             raise ValueError("byte order mark")
         value = json.loads(
             text,
