@@ -144,6 +144,12 @@ It sends four `HEAD` requests to `127.0.0.1:3000` and no others (an unknown path
 - The command records decisions in an in-memory ledger for that run only.
 - The inventory is only what the files said, possibly stale; nothing was discovered or probed.
 
+## ZAP JSON import (development spike)
+
+`python -m devpath.zap_import --scope scope.json --zap report.json --out .reports/zap` reads one OWASP ZAP "traditional JSON" report you saved earlier and writes `zap_import.html` and `zap_import.json` (create-only, both or neither, never replacing a file). It never runs ZAP or opens a socket and has no target option. Each host named gets a scope label through the existing decision (a label is not permission). Per alert it keeps only the name, plugin id, ZAP's own risk and confidence ratings, CWE/WASC ids, the host and an instance count; URL paths, attack strings, evidence and request data are dropped unread. Nothing is scored or called confirmed. The output says: imported from a ZAP report; not executed or validated by VulnScope. See [ADR-0021](docs/adr/0021-zap-json-import.md).
+
+**Parser tested on synthetic fixtures; not verified against a real ZAP file; every structural assumption is from memory, unverified.**
+
 ## JSON report (development spike)
 
 [ADR-0020](docs/adr/0020-json-report.md). `devpath.step1b` and `devpath.exposed` write `report.json` next to `report.html` in the same `--out` folder; `devpath.assets` writes `assets.json` next to `assets.html`. The JSON is a second rendering of the same report model, not a separate source of truth and not a new data source.
